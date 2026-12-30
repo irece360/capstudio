@@ -24,6 +24,7 @@ import { autoParseSubtitles, downloadBlob, downloadTextFile, exportJSONProject }
 import { extractWaveformAndDuration, fileToCompactWavBase64 } from "./utils/audio";
 import { buildTimelineSegments, exportCoverPng, exportOutroPng } from "./utils/canvasRenderer";
 import { imageUrlToThumbBase64, sampleVideoFrames } from "./utils/videoFrames";
+import { postJson } from "./utils/api";
 import { LeftPanel } from "./components/LeftPanel";
 import { VideoPreview, type VideoPreviewHandle } from "./components/VideoPreview";
 import { Timeline } from "./components/Timeline";
@@ -862,20 +863,26 @@ export default function App() {
           .filter(Boolean)
           .join(" ");
 
-        const resp = await fetch("/api/ai/analyze-cover", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+        const data = await postJson<{
+          bestFrameIndex?: number;
+          kicker?: string;
+          title?: string;
+          subtitle?: string;
+          accentColor?: string;
+          textColor?: string;
+          backdropColor?: string;
+          scrimOpacity?: number;
+          reason?: string;
+        }>(
+          "/api/ai/analyze-cover",
+          {
             frames: framesPayload,
             transcript,
             title: targetTitle,
             aspectRatio: project.aspectRatio,
-          }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-          throw new Error(data?.error || "Não foi possível analisar a capa com IA.");
-        }
+          },
+          "Não foi possível analisar a capa com IA."
+        );
 
         const chosenFrame =
           sampledFrames.length > 0
@@ -960,28 +967,25 @@ export default function App() {
       setIsTranscribing(true);
       try {
         const { base64, mimeType, duration } = await fileToCompactWavBase64(uploadedFile, 240);
-        const resp = await fetch("/api/transcribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+        const data = await postJson<{ cues?: CaptionCue[] }>(
+          "/api/transcribe",
+          {
             audioBase64: base64,
             mimeType,
             language,
             maxWordsPerCue: maxWords,
             durationSec: duration,
-          }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-          throw new Error(data?.error || "Erro ao transcrever com a IA.");
-        }
-        if (!Array.isArray(data.cues) || data.cues.length === 0) {
+          },
+          "Erro ao transcrever com a IA."
+        );
+        const cues = Array.isArray(data.cues) ? data.cues : [];
+        if (cues.length === 0) {
           throw new Error("A IA não retornou legendas para este áudio.");
         }
 
         commitProject((prev) => ({
           ...prev,
-          cues: data.cues,
+          cues,
         }));
 
         // Gently wake video element & jump right to start of content if currently stuck past end
@@ -989,12 +993,12 @@ export default function App() {
           previewRef.current?.wakeMedia();
         }, 120);
 
-        notify("success", `${data.cues.length} legendas geradas automaticamente com IA.`);
+        notify("success", `${cues.length} legendas geradas automaticamente com IA.`);
 
         // Non-blocking auto-update of cover image & text based on video frames + new transcript
         if (project.cover.enabled) {
           void handleAnalyzeCoverWithAi({
-            cues: data.cues,
+            cues,
             mediaUrl: project.media.url,
             mediaKind: project.media.kind,
             title: project.title,
@@ -1029,19 +1033,18 @@ export default function App() {
     ) => {
       setIsEnhancing(true);
       try {
-        const resp = await fetch("/api/ai/enhance", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+        const data = await postJson<{
+          suggestions?: Array<{ kicker: string; title: string; subtitle: string }>;
+          cues?: Array<{ id: string; text: string }>;
+        }>(
+          "/api/ai/enhance",
+          {
             action,
             cues: project.cues.map((c) => ({ id: c.id, text: c.text })),
             targetLanguage,
-          }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-          throw new Error(data?.error || "Erro ao processar com IA.");
-        }
+          },
+          "Erro ao processar com IA."
+        );
 
         if (action === "cover_suggestions") {
           setAiSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);

@@ -11,6 +11,34 @@ const app = express();
 
 app.use(express.json({ limit: "45mb" }));
 
+const configuredOrigins = (process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((item) => item.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+function isAllowedOrigin(origin: string): boolean {
+  const normalized = origin.replace(/\/+$/, "");
+  if (configuredOrigins.includes("*")) return true;
+  if (configuredOrigins.includes(normalized)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.github\.io$/i.test(normalized)) return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) return true;
+  return false;
+}
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  }
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+  next();
+});
+
 // Shared standard Gemini client (gemini-helium for segmentation, refinement, translation & cover copy)
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
