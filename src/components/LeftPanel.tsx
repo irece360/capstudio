@@ -99,6 +99,7 @@ interface LeftPanelProps {
   onPreviewOutroFont: (
     preview: { field: "kicker" | "title" | "subtitle"; fontFamily: string } | null
   ) => void;
+  dockedRight?: boolean;
 }
 
 export function LeftPanel({
@@ -148,6 +149,7 @@ export function LeftPanel({
   onRemoveOutro,
   onExportOutroPng,
   onPreviewOutroFont,
+  dockedRight = false,
 }: LeftPanelProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedWordIdx, setSelectedWordIdx] = useState<number>(0);
@@ -217,7 +219,11 @@ export function LeftPanel({
   ];
 
   return (
-    <aside className="order-2 lg:order-1 w-full lg:w-[360px] shrink-0 bg-[#14161B] border-t lg:border-t-0 lg:border-r border-white/[0.08] flex flex-col min-h-0 h-auto lg:h-full">
+    <aside
+      className={`order-2 lg:order-1 w-full bg-[#14161B] border-t lg:border-t-0 lg:border-r border-white/[0.08] flex flex-col min-h-0 h-auto lg:h-full ${
+        dockedRight ? "lg:w-full lg:col-start-1 lg:row-start-1" : "lg:w-[360px] shrink-0 lg:col-start-1 lg:row-start-1"
+      }`}
+    >
       {/* Clean Segmented Tabs */}
       <div className="px-3 pt-3 pb-2 border-b border-white/[0.06] shrink-0">
         <div className="grid grid-cols-4 gap-1 p-0.5 bg-[#0D0E11] rounded-lg border border-white/[0.06]">

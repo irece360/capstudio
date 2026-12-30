@@ -19,6 +19,7 @@ import {
   VolumeX,
   Sparkles,
   Layers,
+  PanelBottom,
 } from "lucide-react";
 import type {
   AudioVolumeEnvelope,
@@ -40,6 +41,9 @@ export type AudioTrackKind = "main" | "soundtrack" | "sfx";
 interface TimelineProps {
   project: ProjectState;
   theme?: "light" | "gray" | "dark";
+  className?: string;
+  previewDockedRight?: boolean;
+  onRestoreDefaultLayout?: () => void;
   segments: TimelineSegmentMap[];
   coverDuration: number;
   outroStart: number;
@@ -107,6 +111,9 @@ const TRACK_HEADER_W = 128;
 export function Timeline({
   project,
   theme = "dark",
+  className = "",
+  previewDockedRight = false,
+  onRestoreDefaultLayout,
   segments,
   coverDuration,
   outroStart,
@@ -1334,7 +1341,7 @@ export function Timeline({
 
   return (
     <div
-      className="flex flex-col bg-[#111317] border-t border-white/[0.08] select-none shrink-0 relative"
+      className={`flex flex-col bg-[#111317] border-t border-white/[0.08] select-none shrink-0 relative ${className}`}
       style={{
         height: `${238 + audioHeight + soundtrackHeight + sfxHeight}px`,
         maxHeight: "68vh",
@@ -1831,6 +1838,19 @@ export function Timeline({
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
+          {previewDockedRight && onRestoreDefaultLayout && (
+            <>
+              <div className="hidden lg:block w-px h-4 bg-white/10 mx-1 shrink-0" />
+              <button
+                onClick={onRestoreDefaultLayout}
+                className="hidden lg:flex items-center justify-center p-1 rounded text-amber-400 bg-amber-400/15 hover:bg-amber-400/25 transition-colors shrink-0"
+                title="Restaurar layout padrão"
+                aria-label="Restaurar layout padrão"
+              >
+                <PanelBottom className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 

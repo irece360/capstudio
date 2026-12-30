@@ -13,6 +13,7 @@ import {
   RotateCw,
   Trash2,
   Film,
+  PanelRight,
 } from "lucide-react";
 import type { AspectRatio, CaptionCue, OverlayItem, ProjectState, TimelineSegmentMap } from "../types";
 import { ASPECT_RATIOS, DEMO_SPEAKER_IMAGE } from "../constants/presets";
@@ -50,6 +51,8 @@ interface VideoPreviewProps {
   onSelectOverlay?: (id: string | null) => void;
   onUpdateOverlay?: (id: string, patch: Partial<OverlayItem>) => void;
   onDeleteOverlay?: (id: string) => void;
+  previewDockedRight?: boolean;
+  onToggleDockRight?: () => void;
   previewFontFamily?: string | null;
   previewCoverFont?: { field: "kicker" | "title" | "subtitle"; fontFamily: string } | null;
   previewOutroFont?: { field: "kicker" | "title" | "subtitle"; fontFamily: string } | null;
@@ -81,6 +84,8 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
     onSelectOverlay,
     onUpdateOverlay,
     onDeleteOverlay,
+    previewDockedRight = false,
+    onToggleDockRight,
     previewFontFamily,
     previewCoverFont,
     previewOutroFont,
@@ -1699,6 +1704,29 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
+          {onToggleDockRight && (
+            <button
+              onClick={onToggleDockRight}
+              className={`hidden lg:flex p-1.5 rounded-md transition-colors shrink-0 ${
+                previewDockedRight
+                  ? "text-amber-400 bg-amber-400/15"
+                  : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+              }`}
+              title={
+                previewDockedRight
+                  ? "Restaurar layout padrão"
+                  : "Ajustar preview à direita (altura total)"
+              }
+              aria-label={
+                previewDockedRight
+                  ? "Restaurar layout padrão"
+                  : "Ajustar preview à direita (altura total)"
+              }
+              aria-pressed={previewDockedRight}
+            >
+              <PanelRight className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
     </div>

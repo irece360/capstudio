@@ -47,6 +47,7 @@ import { ToastStack } from "./components/Toast";
 
 const STORAGE_KEY = "capstudio_draft_v1";
 const THEME_STORAGE_KEY = "capstudio_theme_v1";
+const DOCK_PREVIEW_STORAGE_KEY = "capstudio_preview_dock_v1";
 
 type LayoutTheme = "light" | "gray" | "dark";
 
@@ -70,6 +71,14 @@ function loadSavedTheme(): LayoutTheme {
     // ignore storage errors
   }
   return "dark";
+}
+
+function loadSavedPreviewDock(): boolean {
+  try {
+    return localStorage.getItem(DOCK_PREVIEW_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
 }
 
 function loadSavedProject(): ProjectState {
@@ -175,6 +184,9 @@ export default function App() {
   } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [layoutTheme, setLayoutTheme] = useState<LayoutTheme>(() => loadSavedTheme());
+  const [previewDockedRight, setPreviewDockedRight] = useState<boolean>(() =>
+    loadSavedPreviewDock(),
+  );
 
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -238,6 +250,15 @@ export default function App() {
       // ignore storage errors
     }
   }, [layoutTheme]);
+
+  // Persist right-docked full-height preview preference
+  useEffect(() => {
+    try {
+      localStorage.setItem(DOCK_PREVIEW_STORAGE_KEY, String(previewDockedRight));
+    } catch {
+      // ignore storage errors
+    }
+  }, [previewDockedRight]);
 
   // Debounced draft auto-save (never blocks main thread during playback or transcription)
   useEffect(() => {
@@ -2449,9 +2470,16 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Studio Workspace */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
+      {/* Main Studio Workspace (single CSS Grid keeps panels mounted across dock toggles) */}
+      <div
+        className={`flex-1 min-h-0 flex flex-col lg:grid lg:grid-rows-[minmax(0,1fr)_auto] lg:overflow-hidden ${
+          previewDockedRight
+            ? "lg:grid-cols-[minmax(0,1fr)_clamp(340px,36vw,520px)]"
+            : "lg:grid-cols-[360px_minmax(0,1fr)]"
+        }`}
+      >
         <LeftPanel
+          dockedRight={previewDockedRight}
           activeTab={activeTab}
           project={project}
           selectedCueId={selectedCueId}
@@ -2500,7 +2528,13 @@ export default function App() {
           onPreviewOutroFont={setPreviewOutroFont}
         />
 
-        <main className="order-1 lg:order-2 flex-1 min-w-0 min-h-[290px] sm:min-h-[360px] lg:min-h-0 flex flex-col">
+        <main
+          className={`order-1 lg:order-2 lg:col-start-2 lg:row-start-1 min-w-0 min-h-[290px] sm:min-h-[360px] lg:min-h-0 flex flex-col ${
+            previewDockedRight
+              ? "lg:row-span-2 border-b lg:border-b-0 lg:border-l border-white/[0.08]"
+              : ""
+          }`}
+        >
           <VideoPreview
             ref={previewRef}
             project={project}
@@ -2537,13 +2571,21 @@ export default function App() {
             previewFontFamily={previewFontFamily}
             previewCoverFont={previewCoverFont}
             previewOutroFont={previewOutroFont}
+            previewDockedRight={previewDockedRight}
+            onToggleDockRight={() => setPreviewDockedRight((v) => !v)}
           />
         </main>
-      </div>
 
-      {/* Bottom Multi-Track Timeline */}
-      <Timeline
-        project={project}
+        {/* Bottom Multi-Track Timeline */}
+        <Timeline
+          className={
+            previewDockedRight
+              ? "order-3 lg:col-start-1 lg:row-start-2"
+              : "order-3 lg:col-span-2 lg:row-start-2"
+          }
+          previewDockedRight={previewDockedRight}
+          onRestoreDefaultLayout={() => setPreviewDockedRight(false)}
+          project={project}
         theme={layoutTheme}
         segments={segments}
         coverDuration={coverDuration}
@@ -2613,6 +2655,7 @@ export default function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
       />
+      </div>
 
       <ExportModal
         open={exportOpen}
