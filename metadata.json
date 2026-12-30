@@ -1,0 +1,6 @@
+{
+  "name": "LegendaStudio",
+  "description": "Estúdio minimalista para legendar vídeos com IA, estilos animados, capa personalizada, timeline com cortes e transições e exportação em múltiplos formatos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
