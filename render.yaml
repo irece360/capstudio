@@ -11,5 +11,7 @@ services:
         value: production
       - key: GEMINI_API_KEY
         sync: false
+      - key: GIPHY_API_KEY
+        sync: false
       - key: ALLOWED_ORIGINS
         sync: false
