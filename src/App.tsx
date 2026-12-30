@@ -9,6 +9,7 @@ import type {
   LeftTab,
   OutroConfig,
   OutroMode,
+  OverlayItem,
   ProjectState,
   ToastMessage,
   TransitionType,
@@ -41,6 +42,7 @@ import { LeftPanel } from "./components/LeftPanel";
 import { VideoPreview, type VideoPreviewHandle } from "./components/VideoPreview";
 import { Timeline, type AudioTrackKind } from "./components/Timeline";
 import { ExportModal } from "./components/ExportModal";
+import { OverlayPickerModal, type OverlayDraftInput } from "./components/OverlayPickerModal";
 import { ToastStack } from "./components/Toast";
 
 const STORAGE_KEY = "capstudio_draft_v1";
@@ -159,6 +161,8 @@ export default function App() {
   const [showSafeZones, setShowSafeZones] = useState(false);
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const [overlayPickerOpen, setOverlayPickerOpen] = useState(false);
   const [selectedKeyframe, setSelectedKeyframe] = useState<{
     track: AudioTrackKind;
     id: string;
@@ -278,6 +282,7 @@ export default function App() {
                 url: null,
               }
             : undefined,
+          overlays: (project.overlays || []).filter((ov) => !ov.url.startsWith("blob:")),
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
       } catch {
@@ -706,6 +711,15 @@ export default function App() {
       notify("success", "Keyframe removido.");
       return;
     }
+    if (selectedOverlayId) {
+      commitProject((prev) => ({
+        ...prev,
+        overlays: (prev.overlays || []).filter((ov) => ov.id !== selectedOverlayId),
+      }));
+      setSelectedOverlayId(null);
+      notify("success", "Sobreposição removida.");
+      return;
+    }
     if (selectedCueId) {
       handleDeleteCue(selectedCueId);
       notify("success", "Legenda removida.");
@@ -725,9 +739,10 @@ export default function App() {
       notify("success", "Trecho removido da reprodução.");
       return;
     }
-    notify("info", "Selecione uma legenda, um trecho de vídeo ou um keyframe para deletar.");
+    notify("info", "Selecione uma legenda, sobreposição, trecho de vídeo ou keyframe para deletar.");
   }, [
     selectedKeyframe,
+    selectedOverlayId,
     selectedCueId,
     selectedClipId,
     project.clips,
@@ -978,7 +993,7 @@ export default function App() {
           return !p;
         });
       } else if (e.key === "Delete" || e.key === "Backspace") {
-        if (selectedKeyframe || selectedCueId || selectedClipId) {
+        if (selectedKeyframe || selectedOverlayId || selectedCueId || selectedClipId) {
           e.preventDefault();
           handleDeleteSelected();
         }
@@ -1002,6 +1017,7 @@ export default function App() {
     timelineTime,
     totalDuration,
     selectedKeyframe,
+    selectedOverlayId,
     selectedCueId,
     selectedClipId,
     copiedCue,
@@ -2125,6 +2141,89 @@ export default function App() {
     [updateTrackEnvelope]
   );
 
+  const handleAddOverlay = useCallback(
+    (input: OverlayDraftInput) => {
+      const id = `ov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const safeDur = Math.max(0.5, totalDuration);
+      const start = Number(clamp(timelineTime, 0, Math.max(0, safeDur - 0.5)).toFixed(2));
+      const end = Number(clamp(start + 3, start + 0.5, safeDur).toFixed(2));
+      const newOv: OverlayItem = {
+        id,
+        name: input.name || "Sobreposição",
+        url: input.url,
+        source: input.source,
+        kind: input.kind,
+        start,
+        end,
+        x: 50,
+        y: 40,
+        scale: 0.3,
+        rotation: 0,
+        opacity: 1,
+        aspectRatio: input.aspectRatio || 1,
+      };
+      commitProject((prev) => ({
+        ...prev,
+        overlays: [...(prev.overlays || []), newOv],
+      }));
+      setSelectedOverlayId(id);
+      setSelectedCueId(null);
+      setSelectedClipId(null);
+      setSelectedKeyframe(null);
+      notify("success", `"${newOv.name}" adicionado! Arraste no vídeo para posicionar, escalar ou girar.`);
+    },
+    [timelineTime, totalDuration, commitProject, notify]
+  );
+
+  const handleUpdateOverlay = useCallback(
+    (id: string, patch: Partial<OverlayItem>) => {
+      commitProject(
+        (prev) => ({
+          ...prev,
+          overlays: (prev.overlays || []).map((ov) => (ov.id === id ? { ...ov, ...patch } : ov)),
+        }),
+        "grouped",
+        `ov-${id}`
+      );
+    },
+    [commitProject]
+  );
+
+  const handleUpdateOverlayTiming = useCallback(
+    (id: string, newStart: number, newEnd: number) => {
+      commitProject(
+        (prev) => ({
+          ...prev,
+          overlays: (prev.overlays || []).map((ov) =>
+            ov.id === id ? { ...ov, start: newStart, end: newEnd } : ov
+          ),
+        }),
+        "grouped",
+        `ov-time-${id}`
+      );
+    },
+    [commitProject]
+  );
+
+  const handleDeleteOverlay = useCallback(
+    (id: string) => {
+      commitProject((prev) => ({
+        ...prev,
+        overlays: (prev.overlays || []).filter((ov) => ov.id !== id),
+      }));
+      setSelectedOverlayId((prev) => (prev === id ? null : prev));
+      notify("success", "Sobreposição removida.");
+    },
+    [commitProject, notify]
+  );
+
+  const handleClearOverlays = useCallback(() => {
+    if ((project.overlays?.length ?? 0) === 0) return;
+    commitProject((prev) => ({ ...prev, overlays: [] }));
+    setSelectedOverlayId(null);
+    notify("success", "Sobreposições removidas. Use Ctrl+Z para desfazer.");
+  }, [project.overlays, commitProject, notify]);
+
   return (
     <div className="min-h-dvh lg:h-screen w-full lg:w-screen flex flex-col bg-[#0D0E11] text-zinc-100 overflow-x-hidden lg:overflow-hidden">
       <input
@@ -2431,6 +2530,10 @@ export default function App() {
             onDoubleClickCaption={handleJumpToCueEditor}
             onOpenMediaPicker={() => quickMediaInputRef.current?.click()}
             onOpenOutroVideoPicker={() => outroVideoInputRef.current?.click()}
+            selectedOverlayId={selectedOverlayId}
+            onSelectOverlay={setSelectedOverlayId}
+            onUpdateOverlay={handleUpdateOverlay}
+            onDeleteOverlay={handleDeleteOverlay}
             previewFontFamily={previewFontFamily}
             previewCoverFont={previewCoverFont}
             previewOutroFont={previewOutroFont}
@@ -2450,6 +2553,8 @@ export default function App() {
         timelineTime={timelineTime}
         selectedCueId={selectedCueId}
         selectedClipId={selectedClipId}
+        selectedOverlayId={selectedOverlayId}
+        onSelectOverlay={setSelectedOverlayId}
         selectedKeyframe={selectedKeyframe}
         onSelectKeyframe={setSelectedKeyframe}
         canUndo={past.length > 0}
@@ -2466,6 +2571,9 @@ export default function App() {
         onClearMainAudio={handleClearMainAudio}
         onOpenMediaPicker={() => quickMediaInputRef.current?.click()}
         onAppendVideo={() => appendVideoInputRef.current?.click()}
+        onOpenOverlayPicker={() => setOverlayPickerOpen(true)}
+        onUpdateOverlayTiming={handleUpdateOverlayTiming}
+        onClearOverlays={handleClearOverlays}
         onRestoreDeletedClips={handleRestoreDeletedClips}
         onUpdateClipTransition={handleUpdateClipTransition}
         onApplyTransitionAll={handleApplyTransitionAll}
@@ -2511,6 +2619,12 @@ export default function App() {
         project={project}
         onClose={() => setExportOpen(false)}
         onNotify={notify}
+      />
+
+      <OverlayPickerModal
+        open={overlayPickerOpen}
+        onClose={() => setOverlayPickerOpen(false)}
+        onAddOverlay={handleAddOverlay}
       />
 
       <ToastStack

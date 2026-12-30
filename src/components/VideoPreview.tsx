@@ -10,9 +10,11 @@ import {
   Maximize2,
   Minimize2,
   RotateCcw,
+  RotateCw,
+  Trash2,
   Film,
 } from "lucide-react";
-import type { AspectRatio, CaptionCue, ProjectState, TimelineSegmentMap } from "../types";
+import type { AspectRatio, CaptionCue, OverlayItem, ProjectState, TimelineSegmentMap } from "../types";
 import { ASPECT_RATIOS, DEMO_SPEAKER_IMAGE } from "../constants/presets";
 import { applyTextCase, buildWordsForCue, formatTimeShort, getContrastTextColor } from "../utils/time";
 import { getCoverTextureStyle } from "../utils/coverTextures";
@@ -44,6 +46,10 @@ interface VideoPreviewProps {
   onDoubleClickCaption: (cueId: string) => void;
   onOpenMediaPicker: () => void;
   onOpenOutroVideoPicker?: () => void;
+  selectedOverlayId?: string | null;
+  onSelectOverlay?: (id: string | null) => void;
+  onUpdateOverlay?: (id: string, patch: Partial<OverlayItem>) => void;
+  onDeleteOverlay?: (id: string) => void;
   previewFontFamily?: string | null;
   previewCoverFont?: { field: "kicker" | "title" | "subtitle"; fontFamily: string } | null;
   previewOutroFont?: { field: "kicker" | "title" | "subtitle"; fontFamily: string } | null;
@@ -71,6 +77,10 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
     onDoubleClickCaption,
     onOpenMediaPicker,
     onOpenOutroVideoPicker,
+    selectedOverlayId = null,
+    onSelectOverlay,
+    onUpdateOverlay,
+    onDeleteOverlay,
     previewFontFamily,
     previewCoverFont,
     previewOutroFont,
@@ -98,6 +108,104 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
   const panRef = useRef({ x: 0, y: 0 });
   zoomRef.current = zoom;
   panRef.current = pan;
+  const overlayDragRef = useRef<{
+    id: string;
+    mode: "move" | "scale" | "rotate";
+    startX: number;
+    startY: number;
+    centerX: number;
+    centerY: number;
+    startDist: number;
+    startAngle: number;
+    origX: number;
+    origY: number;
+    origScale: number;
+    origRotation: number;
+    frameW: number;
+    frameH: number;
+  } | null>(null);
+
+  const visibleOverlays = useMemo(
+    () => (project.overlays || []).filter((ov) => timelineTime >= ov.start && timelineTime <= ov.end),
+    [project.overlays, timelineTime]
+  );
+
+  const handleOverlayPointerDown = (
+    e: React.PointerEvent,
+    ov: OverlayItem,
+    mode: "move" | "scale" | "rotate"
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectOverlay?.(ov.id);
+    const frame = frameRef.current;
+    if (!frame) return;
+    const rect = frame.getBoundingClientRect();
+    const centerX = rect.left + (ov.x / 100) * rect.width;
+    const centerY = rect.top + (ov.y / 100) * rect.height;
+    const dx = e.clientX - centerX;
+    const dy = e.clientY - centerY;
+    overlayDragRef.current = {
+      id: ov.id,
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      centerX,
+      centerY,
+      startDist: Math.max(12, Math.hypot(dx, dy)),
+      startAngle: Math.atan2(dy, dx),
+      origX: ov.x,
+      origY: ov.y,
+      origScale: ov.scale || 0.3,
+      origRotation: ov.rotation || 0,
+      frameW: Math.max(1, rect.width),
+      frameH: Math.max(1, rect.height),
+    };
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleOverlayPointerMove = (e: React.PointerEvent) => {
+    const drag = overlayDragRef.current;
+    if (!drag || !onUpdateOverlay) return;
+    e.stopPropagation();
+    if (drag.mode === "move") {
+      const dxPct = ((e.clientX - drag.startX) / drag.frameW) * 100;
+      const dyPct = ((e.clientY - drag.startY) / drag.frameH) * 100;
+      onUpdateOverlay(drag.id, {
+        x: Number(Math.max(0, Math.min(100, drag.origX + dxPct)).toFixed(2)),
+        y: Number(Math.max(0, Math.min(100, drag.origY + dyPct)).toFixed(2)),
+      });
+    } else if (drag.mode === "scale") {
+      const dist = Math.max(8, Math.hypot(e.clientX - drag.centerX, e.clientY - drag.centerY));
+      const ratio = dist / drag.startDist;
+      const nextScale = Number(Math.max(0.05, Math.min(1.5, drag.origScale * ratio)).toFixed(3));
+      onUpdateOverlay(drag.id, { scale: nextScale });
+    } else if (drag.mode === "rotate") {
+      const angle = Math.atan2(e.clientY - drag.centerY, e.clientX - drag.centerX);
+      const deltaDeg = ((angle - drag.startAngle) * 180) / Math.PI;
+      let nextRot = drag.origRotation + deltaDeg;
+      while (nextRot > 180) nextRot -= 360;
+      while (nextRot < -180) nextRot += 360;
+      // Subtle snap to 0°, ±90°, ±180°
+      for (const snap of [-180, -90, 0, 90, 180]) {
+        if (Math.abs(nextRot - snap) < 4) {
+          nextRot = snap;
+          break;
+        }
+      }
+      onUpdateOverlay(drag.id, { rotation: Math.round(nextRot) });
+    }
+  };
+
+  const handleOverlayPointerUp = (e: React.PointerEvent) => {
+    if (!overlayDragRef.current) return;
+    e.stopPropagation();
+    overlayDragRef.current = null;
+  };
 
   const isInCover = project.cover.enabled && timelineTime < coverDuration;
   const isInOutro =
@@ -896,6 +1004,10 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
           ref={frameRef}
           onClick={(e) => {
             if (e.button !== 0 || isPanning) return;
+            if (selectedOverlayId) {
+              onSelectOverlay?.(null);
+              return;
+            }
             if (!hasVideoTrack && !isInCover) return;
             onTogglePlay();
           }}
@@ -1380,6 +1492,115 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
               {renderCaptionContent(activeCue)}
             </div>
           )}
+
+          {/* Interactive Overlay Items (PNG, GIF, WebP, Giphy — Move, Scale, Rotate) */}
+          {visibleOverlays.map((ov) => {
+            const isSel = selectedOverlayId === ov.id;
+            const widthPct = Math.max(5, Math.min(150, (ov.scale || 0.3) * 100));
+            return (
+              <div
+                key={ov.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectOverlay?.(ov.id);
+                }}
+                onPointerDown={(e) => handleOverlayPointerDown(e, ov, "move")}
+                onPointerMove={handleOverlayPointerMove}
+                onPointerUp={handleOverlayPointerUp}
+                onPointerCancel={handleOverlayPointerUp}
+                className={`absolute z-[25] cursor-move select-none ${
+                  isSel ? "ring-2 ring-violet-400 shadow-[0_0_16px_rgba(139,92,246,0.4)]" : "hover:ring-1 hover:ring-violet-400/60"
+                }`}
+                style={{
+                  left: `${ov.x}%`,
+                  top: `${ov.y}%`,
+                  width: `${widthPct}%`,
+                  transform: `translate(-50%, -50%) rotate(${ov.rotation || 0}deg)`,
+                  opacity: ov.opacity ?? 1,
+                }}
+                title="Arraste para posicionar · use os cantos para escalar e o topo para girar"
+              >
+                <img
+                  src={ov.url}
+                  alt={ov.name}
+                  draggable={false}
+                  className="w-full h-auto block pointer-events-none"
+                />
+
+                {isSel && (
+                  <>
+                    {/* Top Rotation Stem + Knob */}
+                    <div className="absolute left-1/2 -top-7 w-px h-7 -translate-x-1/2 bg-violet-400 pointer-events-none" />
+                    <button
+                      type="button"
+                      onPointerDown={(e) => handleOverlayPointerDown(e, ov, "rotate")}
+                      onPointerMove={handleOverlayPointerMove}
+                      onPointerUp={handleOverlayPointerUp}
+                      onPointerCancel={handleOverlayPointerUp}
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute left-1/2 -top-9 -translate-x-1/2 w-5 h-5 rounded-full bg-violet-500 border-2 border-white text-white flex items-center justify-center cursor-grab active:cursor-grabbing shadow-md"
+                      title="Arraste para girar"
+                      aria-label="Girar sobreposição"
+                    >
+                      <RotateCw className="w-2.5 h-2.5" />
+                    </button>
+
+                    {/* 4 Corner Scale Handles */}
+                    {(
+                      [
+                        "-top-1.5 -left-1.5 cursor-nwse-resize",
+                        "-top-1.5 -right-1.5 cursor-nesw-resize",
+                        "-bottom-1.5 -left-1.5 cursor-nesw-resize",
+                        "-bottom-1.5 -right-1.5 cursor-nwse-resize",
+                      ] as const
+                    ).map((pos, idx) => (
+                      <div
+                        key={idx}
+                        onPointerDown={(e) => handleOverlayPointerDown(e, ov, "scale")}
+                        onPointerMove={handleOverlayPointerMove}
+                        onPointerUp={handleOverlayPointerUp}
+                        onPointerCancel={handleOverlayPointerUp}
+                        onClick={(e) => e.stopPropagation()}
+                        className={`absolute ${pos} w-3 h-3 rounded-sm bg-white border-2 border-violet-500 shadow`}
+                        title="Arraste para redimensionar"
+                      />
+                    ))}
+
+                    {/* Floating Quick Transform Readout & Delete Bar */}
+                    <div
+                      className="absolute left-1/2 -bottom-9 -translate-x-1/2 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/90 border border-white/15 text-[10px] font-mono-tabular text-zinc-100 whitespace-nowrap shadow-lg"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <span>{Math.round(widthPct)}%</span>
+                      <span className="text-zinc-500">·</span>
+                      <span>{Math.round(ov.rotation || 0)}°</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateOverlay?.(ov.id, { x: 50, y: 50, scale: 0.3, rotation: 0 })
+                        }
+                        className="p-0.5 rounded text-zinc-400 hover:text-amber-300 hover:bg-white/10 transition-colors"
+                        title="Centralizar e resetar transformação"
+                        aria-label="Resetar posição, escala e rotação"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteOverlay?.(ov.id)}
+                        className="p-0.5 rounded text-rose-400 hover:text-rose-200 hover:bg-rose-500/20 transition-colors"
+                        title="Remover sobreposição"
+                        aria-label="Remover sobreposição"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
 

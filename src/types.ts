@@ -164,6 +164,22 @@ export interface SoundtrackConfig extends AudioVolumeEnvelope {
   waveform: number[];
 }
 
+export interface OverlayItem {
+  id: string;
+  name: string;
+  url: string; // blob URL, data URL, or remote Giphy URL
+  source: "upload" | "giphy";
+  kind: "image" | "gif";
+  start: number; // timeline seconds
+  end: number;   // timeline seconds
+  x: number;     // center X as % of frame width (0..100)
+  y: number;     // center Y as % of frame height (0..100)
+  scale: number; // width fraction relative to frame width (0.05..1.5)
+  rotation: number; // degrees (-180..180)
+  opacity?: number; // 0..1
+  aspectRatio?: number; // naturalWidth / naturalHeight
+}
+
 export interface ProjectState {
   title: string;
   aspectRatio: AspectRatio;
@@ -176,6 +192,7 @@ export interface ProjectState {
   mainAudio?: AudioVolumeEnvelope;
   soundtrack?: SoundtrackConfig;
   sfx?: SoundtrackConfig;
+  overlays?: OverlayItem[];
   waveform: number[];
 }
 

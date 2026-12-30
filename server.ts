@@ -122,7 +122,135 @@ function buildProportionalWords(text: string, start: number, end: number) {
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, aiConfigured: Boolean(process.env.GEMINI_API_KEY) });
+  res.json({
+    ok: true,
+    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    giphyConfigured: Boolean(process.env.GIPHY_API_KEY),
+  });
+});
+
+app.get("/api/giphy/search", async (req, res) => {
+  try {
+    const apiKey = (process.env.GIPHY_API_KEY || "").trim();
+    if (!apiKey) {
+      return res.json({
+        configured: false,
+        items: [],
+        error:
+          "Chave da API do Giphy não configurada. Adicione GIPHY_API_KEY em Settings > Secrets para ativar a busca.",
+      });
+    }
+
+    const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 80) : "";
+    const rawType = typeof req.query.type === "string" ? req.query.type.toLowerCase() : "gifs";
+    const type = rawType === "stickers" ? "stickers" : "gifs";
+    const limit = Math.max(1, Math.min(36, Number(req.query.limit) || 24));
+    const offset = Math.max(0, Math.min(400, Number(req.query.offset) || 0));
+
+    const endpoint = q ? "search" : "trending";
+    const params = new URLSearchParams({
+      api_key: apiKey,
+      limit: String(limit),
+      offset: String(offset),
+      rating: "g",
+    });
+    if (q) {
+      params.set("q", q);
+      params.set("lang", "pt");
+    }
+
+    const resp = await fetch(`https://api.giphy.com/v1/${type}/${endpoint}?${params.toString()}`);
+    if (!resp.ok) {
+      return res.status(resp.status === 401 || resp.status === 403 ? 403 : 502).json({
+        configured: true,
+        items: [],
+        error:
+          resp.status === 401 || resp.status === 403
+            ? "Chave GIPHY_API_KEY inválida. Verifique o valor em Settings > Secrets."
+            : "Não foi possível buscar no Giphy no momento.",
+      });
+    }
+
+    const data = (await resp.json()) as {
+      data?: Array<{
+        id: string;
+        title?: string;
+        images?: {
+          fixed_width_small?: { url?: string; width?: string; height?: string };
+          fixed_width?: { url?: string; width?: string; height?: string };
+          downsized_medium?: { url?: string; width?: string; height?: string };
+          original?: { url?: string; width?: string; height?: string };
+        };
+      }>;
+    };
+
+    const items = (Array.isArray(data.data) ? data.data : [])
+      .map((item) => {
+        const preview =
+          item.images?.fixed_width_small?.url ||
+          item.images?.fixed_width?.url ||
+          item.images?.original?.url ||
+          "";
+        const full =
+          item.images?.downsized_medium?.url ||
+          item.images?.fixed_width?.url ||
+          item.images?.original?.url ||
+          preview;
+        const w = Number(item.images?.original?.width || item.images?.fixed_width?.width || 300) || 300;
+        const h = Number(item.images?.original?.height || item.images?.fixed_width?.height || 300) || 300;
+        if (!full) return null;
+        return {
+          id: String(item.id),
+          title: String(item.title || "GIF").trim().slice(0, 80),
+          previewUrl: preview || full,
+          url: full,
+          width: w,
+          height: h,
+          isSticker: type === "stickers",
+        };
+      })
+      .filter(Boolean);
+
+    return res.json({ configured: true, items });
+  } catch {
+    return res.status(502).json({
+      configured: Boolean(process.env.GIPHY_API_KEY),
+      items: [],
+      error: "Erro ao consultar o Giphy.",
+    });
+  }
+});
+
+app.get("/api/proxy-image", async (req, res) => {
+  try {
+    const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+    if (!rawUrl) return res.status(400).send("URL ausente.");
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).send("URL inválida.");
+    }
+    const isAllowedHost =
+      parsed.protocol === "https:" && /^(media\d*|i)\.giphy\.com$/i.test(parsed.hostname);
+    if (!isAllowedHost) {
+      return res.status(403).send("Domínio não permitido.");
+    }
+
+    const upstream = await fetch(parsed.toString());
+    if (!upstream.ok) return res.status(upstream.status).send("Falha ao carregar imagem.");
+    const contentType = upstream.headers.get("content-type") || "application/octet-stream";
+    if (!contentType.startsWith("image/")) {
+      return res.status(415).send("Conteúdo não é uma imagem.");
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    return res.send(buf);
+  } catch {
+    return res.status(502).send("Erro ao obter imagem externa.");
+  }
 });
 
 app.post("/api/transcribe", async (req, res) => {

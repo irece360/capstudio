@@ -18,12 +18,14 @@ import {
   Volume2,
   VolumeX,
   Sparkles,
+  Layers,
 } from "lucide-react";
 import type {
   AudioVolumeEnvelope,
   CaptionCue,
   CoverTransition,
   OutroMode,
+  OverlayItem,
   ProjectState,
   TimelineSegmentMap,
   TransitionType,
@@ -46,6 +48,8 @@ interface TimelineProps {
   timelineTime: number;
   selectedCueId: string | null;
   selectedClipId: string | null;
+  selectedOverlayId: string | null;
+  onSelectOverlay: (id: string | null) => void;
   selectedKeyframe: { track: AudioTrackKind; id: string } | null;
   onSelectKeyframe: (kf: { track: AudioTrackKind; id: string } | null) => void;
   canUndo: boolean;
@@ -62,6 +66,9 @@ interface TimelineProps {
   onClearMainAudio: () => void;
   onOpenMediaPicker: () => void;
   onAppendVideo: () => void;
+  onOpenOverlayPicker: () => void;
+  onUpdateOverlayTiming: (id: string, newStart: number, newEnd: number) => void;
+  onClearOverlays: () => void;
   onRestoreDeletedClips: () => void;
   onUpdateClipTransition: (clipId: string, transition: TransitionType, duration?: number) => void;
   onApplyTransitionAll: (transition: TransitionType, duration: number) => void;
@@ -108,6 +115,8 @@ export function Timeline({
   timelineTime,
   selectedCueId,
   selectedClipId,
+  selectedOverlayId,
+  onSelectOverlay,
   selectedKeyframe,
   onSelectKeyframe,
   canUndo,
@@ -124,6 +133,9 @@ export function Timeline({
   onClearMainAudio,
   onOpenMediaPicker,
   onAppendVideo,
+  onOpenOverlayPicker,
+  onUpdateOverlayTiming,
+  onClearOverlays,
   onRestoreDeletedClips,
   onUpdateClipTransition,
   onApplyTransitionAll,
@@ -239,8 +251,12 @@ export function Timeline({
       | "outro-end"
       | "audio-height"
       | "audio-kf"
-      | "volume-line";
+      | "volume-line"
+      | "overlay-move"
+      | "overlay-left"
+      | "overlay-right";
     cueId?: string;
+    overlayId?: string;
     nextCueId?: string;
     kfId?: string;
     trackKind?: AudioTrackKind;
@@ -472,6 +488,21 @@ export function Timeline({
     if (dragState.kind === "outro-end") {
       const maxDur = project.outro?.mode === "video" ? 60 : 15;
       onResizeOutro(Number(clamp(dragState.origEnd + deltaT, 1.0, maxDur).toFixed(2)));
+      return;
+    }
+
+    if (dragState.overlayId) {
+      const len = Math.max(0.3, dragState.origEnd - dragState.origStart);
+      if (dragState.kind === "overlay-move") {
+        const nextStart = Number(clamp(dragState.origStart + deltaT, 0, Math.max(0, totalDuration - len)).toFixed(2));
+        onUpdateOverlayTiming(dragState.overlayId, nextStart, Number((nextStart + len).toFixed(2)));
+      } else if (dragState.kind === "overlay-left") {
+        const nextStart = Number(clamp(dragState.origStart + deltaT, 0, dragState.origEnd - 0.3).toFixed(2));
+        onUpdateOverlayTiming(dragState.overlayId, nextStart, dragState.origEnd);
+      } else if (dragState.kind === "overlay-right") {
+        const nextEnd = Number(clamp(dragState.origEnd + deltaT, dragState.origStart + 0.3, totalDuration).toFixed(2));
+        onUpdateOverlayTiming(dragState.overlayId, dragState.origStart, nextEnd);
+      }
       return;
     }
 
@@ -1298,14 +1329,15 @@ export function Timeline({
     );
   };
 
-  const hasSelection = Boolean(selectedCueId || selectedClipId || selectedKeyframe);
+  const overlaysList: OverlayItem[] = project.overlays || [];
+  const hasSelection = Boolean(selectedCueId || selectedClipId || selectedOverlayId || selectedKeyframe);
 
   return (
     <div
       className="flex flex-col bg-[#111317] border-t border-white/[0.08] select-none shrink-0 relative"
       style={{
-        height: `${202 + audioHeight + soundtrackHeight + sfxHeight}px`,
-        maxHeight: "66vh",
+        height: `${238 + audioHeight + soundtrackHeight + sfxHeight}px`,
+        maxHeight: "68vh",
       }}
       onPointerDownCapture={(e) => {
         if (!editingCueId) return;
@@ -1811,6 +1843,32 @@ export function Timeline({
             <ImageIcon className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
             <span className="truncate">Capa</span>
           </div>
+          <div className="h-9 px-2 sm:px-2.5 border-b border-white/[0.05] bg-violet-500/[0.06] flex items-center justify-between gap-1 text-[11px] font-medium text-violet-300">
+            <span className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+              <Layers className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+              <span className="truncate">Sobrep.</span>
+            </span>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                onClick={onOpenOverlayPicker}
+                className="p-0.5 rounded text-violet-300 hover:text-violet-100 hover:bg-violet-500/20 transition-colors"
+                title="Adicionar PNG, GIF ou buscar no Giphy"
+                aria-label="Adicionar sobreposição"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+              {overlaysList.length > 0 && (
+                <button
+                  onClick={onClearOverlays}
+                  className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                  title="Limpar sobreposições"
+                  aria-label="Limpar sobreposições"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
           <div className="h-11 px-2 sm:px-3 border-b border-white/[0.05] flex items-center justify-between gap-1 text-[11px] font-medium text-zinc-400">
             <span className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <Film className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
@@ -2142,6 +2200,115 @@ export function Timeline({
                   + Ativar capa
                 </button>
               </div>
+            )}
+          </div>
+
+          {/* Track 1.5: Sobreposições (PNG, GIF, Stickers, Giphy) */}
+          <div className="h-9 border-b border-white/[0.05] relative bg-violet-500/[0.03]">
+            {overlaysList.length === 0 ? (
+              <button
+                type="button"
+                onClick={onOpenOverlayPicker}
+                className="w-full h-full px-3 flex items-center gap-1.5 text-[11px] text-violet-300/75 hover:text-violet-200 hover:bg-violet-500/[0.06] transition-colors text-left"
+              >
+                <Plus className="w-3 h-3 shrink-0" />
+                <span className="truncate">Adicionar PNG, GIF ou Giphy</span>
+              </button>
+            ) : (
+              overlaysList.map((ov) => {
+                const isSel = selectedOverlayId === ov.id;
+                const left = ov.start * pxPerSec;
+                const width = Math.max(30, (ov.end - ov.start) * pxPerSec);
+                return (
+                  <div
+                    key={ov.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectOverlay(ov.id);
+                      onSelectCue(null);
+                      onSelectClip(null);
+                      setSelectedKeyframe(null);
+                      if (timelineTime < ov.start || timelineTime > ov.end) {
+                        onSeek(ov.start + Math.min(0.1, (ov.end - ov.start) / 2));
+                      }
+                    }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onSelectOverlay(ov.id);
+                      onSelectCue(null);
+                      onSelectClip(null);
+                      setSelectedKeyframe(null);
+                      setDragState({
+                        kind: "overlay-move",
+                        overlayId: ov.id,
+                        startX: e.clientX,
+                        origStart: ov.start,
+                        origEnd: ov.end,
+                      });
+                      try {
+                        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className={`absolute top-1 bottom-1 rounded-md border px-1.5 flex items-center gap-1.5 text-[10px] font-medium overflow-hidden cursor-grab active:cursor-grabbing transition-colors ${
+                      isSel
+                        ? "bg-violet-500/35 border-violet-300 text-violet-50 z-10 shadow-sm"
+                        : "bg-violet-500/20 border-violet-400/50 text-violet-100 hover:border-violet-300"
+                    }`}
+                    style={{ left: `${left}px`, width: `${width}px` }}
+                    title={`${ov.name} (${ov.start.toFixed(1)}s – ${ov.end.toFixed(1)}s) — arraste para mover ou nas bordas para ajustar duração`}
+                  >
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onSelectOverlay(ov.id);
+                        setDragState({
+                          kind: "overlay-left",
+                          overlayId: ov.id,
+                          startX: e.clientX,
+                          origStart: ov.start,
+                          origEnd: ov.end,
+                        });
+                        try {
+                          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-violet-300/60"
+                    />
+                    <img
+                      src={ov.url}
+                      alt=""
+                      className="w-5 h-5 rounded-sm object-contain bg-black/30 shrink-0 pointer-events-none"
+                    />
+                    <span className="truncate flex-1">{ov.name}</span>
+                    <span className="font-mono-tabular text-[9px] opacity-75 shrink-0 pr-1">
+                      {(ov.end - ov.start).toFixed(1)}s
+                    </span>
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onSelectOverlay(ov.id);
+                        setDragState({
+                          kind: "overlay-right",
+                          overlayId: ov.id,
+                          startX: e.clientX,
+                          origStart: ov.start,
+                          origEnd: ov.end,
+                        });
+                        try {
+                          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-violet-300/60"
+                    />
+                  </div>
+                );
+              })
             )}
           </div>
 

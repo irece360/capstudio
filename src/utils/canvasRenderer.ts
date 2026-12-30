@@ -11,12 +11,14 @@ import type {
   CaptionStyle,
   CoverConfig,
   OutroConfig,
+  OverlayItem,
   ProjectState,
   TimelineSegmentMap,
 } from "../types";
 import { ASPECT_RATIOS, DEMO_SPEAKER_IMAGE } from "../constants/presets";
 import { applyTextCase, buildWordsForCue, getContrastTextColor } from "./time";
 import { scheduleGainEnvelope } from "./soundtrack";
+import { apiUrl } from "./api";
 
 export interface ExportVideoOptions {
   scale?: number;
@@ -1695,6 +1697,125 @@ function drawAudioVisualizer(
   ctx.restore();
 }
 
+interface LoadedOverlayAsset {
+  img: HTMLImageElement | null;
+  gifFrames?: Array<{ bitmap: ImageBitmap; endSec: number }>;
+  gifTotalSec?: number;
+}
+
+function getSafeOverlayFetchUrl(item: OverlayItem): string {
+  try {
+    const parsed = new URL(item.url);
+    if (parsed.protocol === "https:" && /^(media\d*|i)\.giphy\.com$/i.test(parsed.hostname)) {
+      return apiUrl(`/api/proxy-image?url=${encodeURIComponent(item.url)}`);
+    }
+  } catch {
+    // blob:/data:/relative URL
+  }
+  return item.url;
+}
+
+async function loadOverlayAsset(item: OverlayItem): Promise<LoadedOverlayAsset> {
+  const fetchUrl = getSafeOverlayFetchUrl(item);
+
+  // Decode animated GIF frames when browser supports ImageDecoder
+  const ImageDecoderCtor = (
+    globalThis as unknown as {
+      ImageDecoder?: new (init: { data: BufferSource; type: string }) => {
+        tracks: { ready: Promise<void>; selectedTrack: { frameCount: number } | null };
+        decode: (opts: { frameIndex: number }) => Promise<{
+          image: VideoFrame;
+          complete: boolean;
+        }>;
+        close: () => void;
+      };
+    }
+  ).ImageDecoder;
+
+  if (item.kind === "gif" && ImageDecoderCtor) {
+    try {
+      const resp = await fetch(fetchUrl);
+      if (resp.ok) {
+        const buf = await resp.arrayBuffer();
+        const decoder = new ImageDecoderCtor({ data: buf, type: "image/gif" });
+        await decoder.tracks.ready;
+        const count = Math.min(90, decoder.tracks.selectedTrack?.frameCount || 0);
+        if (count > 1) {
+          const gifFrames: Array<{ bitmap: ImageBitmap; endSec: number }> = [];
+          let acc = 0;
+          for (let i = 0; i < count; i++) {
+            const { image } = await decoder.decode({ frameIndex: i });
+            const durSec = Math.max(0.02, (image.duration || 100000) / 1_000_000);
+            acc += durSec;
+            const bitmap = await createImageBitmap(image);
+            image.close();
+            gifFrames.push({ bitmap, endSec: acc });
+          }
+          decoder.close();
+          if (gifFrames.length > 0) {
+            return { img: null, gifFrames, gifTotalSec: Math.max(0.05, acc) };
+          }
+        } else {
+          decoder.close();
+        }
+      }
+    } catch {
+      // fall through to standard <img> loader
+    }
+  }
+
+  try {
+    const img = await loadImage(fetchUrl);
+    return { img };
+  } catch {
+    return { img: null };
+  }
+}
+
+function drawOverlaysOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  overlays: OverlayItem[],
+  overlayAssets: Map<string, LoadedOverlayAsset>,
+  timelineT: number
+) {
+  for (const ov of overlays) {
+    if (timelineT < ov.start || timelineT > ov.end) continue;
+    const asset = overlayAssets.get(ov.id);
+    if (!asset) continue;
+
+    let drawable: CanvasImageSource | null = asset.img;
+    let natW = asset.img?.naturalWidth || 0;
+    let natH = asset.img?.naturalHeight || 0;
+
+    if (asset.gifFrames && asset.gifFrames.length > 0 && asset.gifTotalSec) {
+      const localT = Math.max(0, timelineT - ov.start) % asset.gifTotalSec;
+      const frame =
+        asset.gifFrames.find((f) => localT <= f.endSec) ||
+        asset.gifFrames[asset.gifFrames.length - 1];
+      drawable = frame.bitmap;
+      natW = frame.bitmap.width;
+      natH = frame.bitmap.height;
+    }
+
+    if (!drawable || natW <= 0 || natH <= 0) continue;
+
+    const ar = ov.aspectRatio && ov.aspectRatio > 0 ? ov.aspectRatio : natW / natH;
+    const drawW = Math.max(12, width * Math.max(0.05, Math.min(1.5, ov.scale || 0.3)));
+    const drawH = drawW / Math.max(0.1, ar);
+    const cx = (ov.x / 100) * width;
+    const cy = (ov.y / 100) * height;
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, ov.opacity ?? 1));
+    ctx.translate(cx, cy);
+    ctx.rotate(((ov.rotation || 0) * Math.PI) / 180);
+    ctx.drawImage(drawable, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.restore();
+  }
+}
+
 // ---------- MAIN EXPORT ENTRYPOINT ----------
 
 export async function exportBurnedWebM(
@@ -1725,13 +1846,16 @@ export async function exportBurnedWebM(
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) throw new Error("Canvas 2D indisponível neste navegador.");
 
-  const [coverImg, outroImg, demoImg] = await Promise.all([
+  const overlayList = project.overlays || [];
+  const [coverImg, outroImg, demoImg, overlayEntries] = await Promise.all([
     project.cover.imageUrl ? loadImage(project.cover.imageUrl) : Promise.resolve(null),
     project.outro?.enabled && project.outro.mode === "image" && project.outro.imageUrl
       ? loadImage(project.outro.imageUrl)
       : Promise.resolve(null),
     loadImage(DEMO_SPEAKER_IMAGE),
+    Promise.all(overlayList.map(async (ov) => [ov.id, await loadOverlayAsset(ov)] as const)),
   ]);
+  const overlayAssets = new Map<string, LoadedOverlayAsset>(overlayEntries);
 
   let videoEl: HTMLVideoElement | null = null;
   let outroVideoEl: HTMLVideoElement | null = null;
@@ -1943,6 +2067,10 @@ export async function exportBurnedWebM(
         renderCaptionOnCanvas(ctx, width, height, activeCue, sourceTime, project.style);
       }
 
+      if (overlayList.length > 0) {
+        drawOverlaysOnCanvas(ctx, width, height, overlayList, overlayAssets, timelineT);
+      }
+
       ctx.restore();
     };
 
@@ -1993,5 +2121,14 @@ export async function exportBurnedWebM(
     cleanupVideoElement(videoEl);
     cleanupVideoElement(outroVideoEl);
     extraVideoEls.forEach((el) => cleanupVideoElement(el));
+    overlayAssets.forEach((asset) => {
+      asset.gifFrames?.forEach((f) => {
+        try {
+          f.bitmap.close();
+        } catch {
+          // ignore
+        }
+      });
+    });
   }
 }
