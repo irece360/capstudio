@@ -14,18 +14,26 @@ import {
   AudioLines,
   ArrowRightLeft,
   X,
-  Minus,
+  Music,
+  Volume2,
+  VolumeX,
+  Sparkles,
 } from "lucide-react";
 import type {
+  AudioVolumeEnvelope,
   CaptionCue,
   CoverTransition,
   OutroMode,
   ProjectState,
   TimelineSegmentMap,
   TransitionType,
+  VolumeKeyframe,
 } from "../types";
 import { COVER_TRANSITION_OPTIONS, TRANSITION_OPTIONS } from "../constants/presets";
 import { clamp, formatRulerTime } from "../utils/time";
+import { getEnvelopeVolumeAtTime, sortVolumeKeyframes } from "../utils/soundtrack";
+
+export type AudioTrackKind = "main" | "soundtrack" | "sfx";
 
 interface TimelineProps {
   project: ProjectState;
@@ -38,16 +46,22 @@ interface TimelineProps {
   timelineTime: number;
   selectedCueId: string | null;
   selectedClipId: string | null;
+  selectedKeyframe: { track: AudioTrackKind; id: string } | null;
+  onSelectKeyframe: (kf: { track: AudioTrackKind; id: string } | null) => void;
   canUndo: boolean;
   canRedo: boolean;
   onSeek: (t: number) => void;
+  onScrub?: (t: number) => void;
+  onScrubEnd?: () => void;
   onSelectCue: (id: string | null) => void;
   onDoubleClickCue: (id: string) => void;
   onSelectClip: (id: string | null) => void;
   onSplitClipAtPlayhead: () => void;
   onDeleteSelected: () => void;
   onClearVideoTrack: () => void;
+  onClearMainAudio: () => void;
   onOpenMediaPicker: () => void;
+  onAppendVideo: () => void;
   onRestoreDeletedClips: () => void;
   onUpdateClipTransition: (clipId: string, transition: TransitionType, duration?: number) => void;
   onApplyTransitionAll: (transition: TransitionType, duration: number) => void;
@@ -56,6 +70,7 @@ interface TimelineProps {
   onClearAllCues: () => void;
   onMoveOrResizeCue: (id: string, newStart: number, newEnd: number) => void;
   onMoveCueJoint: (leftId: string, rightId: string, newBoundary: number) => void;
+  onDuplicateCue: (sourceId: string, newId: string) => void;
   onUpdateCueText: (id: string, text: string) => void;
   onDeleteCue: (id: string) => void;
   onResizeCover: (newDuration: number) => void;
@@ -66,6 +81,16 @@ interface TimelineProps {
   onResizeOutro: (newDuration: number) => void;
   onUpdateOutroTransition: (transition: CoverTransition) => void;
   onRemoveOutro: () => void;
+  onOpenSoundtrackPicker: () => void;
+  onClearSoundtrack: () => void;
+  onOpenSfxPicker: () => void;
+  onClearSfx: () => void;
+  onToggleAudioMute: (track: AudioTrackKind) => void;
+  onSetAudioBaseVolume: (track: AudioTrackKind, volume: number) => void;
+  onAddAudioKeyframe: (track: AudioTrackKind, time: number, volume: number) => string;
+  onUpdateAudioKeyframe: (track: AudioTrackKind, id: string, time: number, volume: number) => void;
+  onUpdateAudioKeyframes: (track: AudioTrackKind, keyframes: VolumeKeyframe[]) => void;
+  onDeleteAudioKeyframe: (track: AudioTrackKind, id: string) => void;
   onUndo: () => void;
   onRedo: () => void;
 }
@@ -83,16 +108,22 @@ export function Timeline({
   timelineTime,
   selectedCueId,
   selectedClipId,
+  selectedKeyframe,
+  onSelectKeyframe,
   canUndo,
   canRedo,
   onSeek,
+  onScrub,
+  onScrubEnd,
   onSelectCue,
   onDoubleClickCue,
   onSelectClip,
   onSplitClipAtPlayhead,
   onDeleteSelected,
   onClearVideoTrack,
+  onClearMainAudio,
   onOpenMediaPicker,
+  onAppendVideo,
   onRestoreDeletedClips,
   onUpdateClipTransition,
   onApplyTransitionAll,
@@ -101,6 +132,7 @@ export function Timeline({
   onClearAllCues,
   onMoveOrResizeCue,
   onMoveCueJoint,
+  onDuplicateCue,
   onUpdateCueText,
   onDeleteCue,
   onResizeCover,
@@ -111,15 +143,31 @@ export function Timeline({
   onResizeOutro,
   onUpdateOutroTransition,
   onRemoveOutro,
+  onOpenSoundtrackPicker,
+  onClearSoundtrack,
+  onOpenSfxPicker,
+  onClearSfx,
+  onToggleAudioMute,
+  onSetAudioBaseVolume,
+  onAddAudioKeyframe,
+  onUpdateAudioKeyframe,
+  onUpdateAudioKeyframes,
+  onDeleteAudioKeyframe,
   onUndo,
   onRedo,
 }: TimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const tracksCanvasRef = useRef<HTMLDivElement>(null);
   const waveformCanvasRef = useRef<HTMLCanvasElement>(null);
+  const mainAudioLaneRef = useRef<HTMLDivElement>(null);
+  const soundtrackCanvasRef = useRef<HTMLCanvasElement>(null);
+  const soundtrackLaneRef = useRef<HTMLDivElement>(null);
+  const sfxCanvasRef = useRef<HTMLCanvasElement>(null);
+  const sfxLaneRef = useRef<HTMLDivElement>(null);
   const [pxPerSec, setPxPerSec] = useState(56);
   const pxPerSecRef = useRef(pxPerSec);
   pxPerSecRef.current = pxPerSec;
-  const [audioHeight, setAudioHeight] = useState(64);
+  const [audioHeight, setAudioHeight] = useState(68);
   const [audioHoverTime, setAudioHoverTime] = useState<number | null>(null);
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [openTransClipId, setOpenTransClipId] = useState<string | null>(null);
@@ -127,7 +175,50 @@ export function Timeline({
   const [openOutroMenu, setOpenOutroMenu] = useState(false);
   const [openOutroTrans, setOpenOutroTrans] = useState(false);
   const [editingCueId, setEditingCueId] = useState<string | null>(null);
+  const setSelectedKeyframe = onSelectKeyframe;
+  const [hoveredLineSeg, setHoveredLineSeg] = useState<{
+    track: AudioTrackKind;
+    segIdx: number;
+  } | null>(null);
+  const [lineDragBadge, setLineDragBadge] = useState<{
+    track: AudioTrackKind;
+    x: number;
+    vol: number;
+  } | null>(null);
   const editCueTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const mainAudio = useMemo<AudioVolumeEnvelope>(
+    () => project.mainAudio || { volume: 1, muted: false, keyframes: [] },
+    [project.mainAudio]
+  );
+  const soundtrack = project.soundtrack;
+  const hasSoundtrack = Boolean(soundtrack?.url);
+  const soundtrackHeight = hasSoundtrack ? 62 : 40;
+  const sfx = project.sfx;
+  const hasSfx = Boolean(sfx?.url);
+  const sfxHeight = hasSfx ? 62 : 40;
+
+  const sortedMainKfs = useMemo<VolumeKeyframe[]>(
+    () => sortVolumeKeyframes(mainAudio.keyframes || []),
+    [mainAudio.keyframes]
+  );
+  const sortedSoundtrackKfs = useMemo<VolumeKeyframe[]>(
+    () => sortVolumeKeyframes(soundtrack?.keyframes || []),
+    [soundtrack?.keyframes]
+  );
+  const sortedSfxKfs = useMemo<VolumeKeyframe[]>(
+    () => sortVolumeKeyframes(sfx?.keyframes || []),
+    [sfx?.keyframes]
+  );
+
+  const selectedSoundtrackKf =
+    selectedKeyframe?.track === "soundtrack"
+      ? sortedSoundtrackKfs.find((kf) => kf.id === selectedKeyframe.id) || null
+      : null;
+  const selectedSfxKf =
+    selectedKeyframe?.track === "sfx"
+      ? sortedSfxKfs.find((kf) => kf.id === selectedKeyframe.id) || null
+      : null;
 
   useEffect(() => {
     if (!editingCueId) return;
@@ -146,9 +237,17 @@ export function Timeline({
       | "cue-joint"
       | "cover-end"
       | "outro-end"
-      | "audio-height";
+      | "audio-height"
+      | "audio-kf"
+      | "volume-line";
     cueId?: string;
     nextCueId?: string;
+    kfId?: string;
+    trackKind?: AudioTrackKind;
+    segIdx?: number;
+    laneHeight?: number;
+    origKeyframes?: VolumeKeyframe[];
+    isAltDuplicate?: boolean;
     startX: number;
     startY?: number;
     origStart: number;
@@ -231,7 +330,8 @@ export function Timeline({
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const t = clamp(x / pxPerSec, 0, totalDuration);
-    onSeek(t);
+    if (onScrub) onScrub(t);
+    else onSeek(t);
     setDragState({
       kind: "playhead",
       startX: e.clientX,
@@ -245,11 +345,112 @@ export function Timeline({
     }
   };
 
+  const startPlayheadDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const container = tracksCanvasRef.current;
+    const rect = container ? container.getBoundingClientRect() : e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const t = clamp(x / pxPerSec, 0, totalDuration);
+    if (onScrub) onScrub(t);
+    else onSeek(t);
+    setDragState({
+      kind: "playhead",
+      startX: e.clientX,
+      origStart: t,
+      origEnd: t,
+    });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic or unsupported pointer capture errors
+    }
+  };
+
+  const getLaneRef = (kind: AudioTrackKind) =>
+    kind === "main"
+      ? mainAudioLaneRef.current
+      : kind === "soundtrack"
+      ? soundtrackLaneRef.current
+      : sfxLaneRef.current;
+
+  const getMaxTrackDuration = (kind: AudioTrackKind) => {
+    if (kind === "soundtrack") {
+      return Math.max(0.1, Math.min(totalDuration, soundtrack?.duration || totalDuration));
+    }
+    if (kind === "sfx") {
+      return Math.max(0.1, Math.min(totalDuration, sfx?.duration || totalDuration));
+    }
+    return Math.max(0.1, totalDuration);
+  };
+
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!dragState) return;
     if (dragState.kind === "audio-height") {
       const deltaY = (dragState.startY ?? e.clientY) - e.clientY;
-      setAudioHeight(clamp(Math.round(dragState.origStart + deltaY), 44, 220));
+      setAudioHeight(clamp(Math.round(dragState.origStart + deltaY), 48, 220));
+      return;
+    }
+
+    if (dragState.kind === "audio-kf" && dragState.kfId && dragState.trackKind) {
+      const movedX = Math.abs(e.clientX - dragState.startX);
+      const movedY = Math.abs(e.clientY - (dragState.startY ?? e.clientY));
+      if (movedX < 4 && movedY < 4) return;
+      const lane = getLaneRef(dragState.trackKind);
+      if (!lane) return;
+      const rect = lane.getBoundingClientRect();
+      const padY = 10;
+      const innerH = Math.max(12, rect.height - padY * 2);
+      const maxKfT = getMaxTrackDuration(dragState.trackKind);
+      const newTime = clamp((e.clientX - rect.left) / pxPerSec, 0, maxKfT);
+      const relY = clamp((e.clientY - rect.top - padY) / innerH, 0, 1);
+      const newVol = Number((1 - relY).toFixed(2));
+      onUpdateAudioKeyframe(dragState.trackKind, dragState.kfId, Number(newTime.toFixed(2)), newVol);
+      return;
+    }
+
+    if (dragState.kind === "volume-line" && dragState.trackKind) {
+      const lane = getLaneRef(dragState.trackKind);
+      const padY = 8;
+      const height = dragState.laneHeight ?? lane?.getBoundingClientRect().height ?? 62;
+      const innerH = Math.max(12, height - padY * 2);
+      const deltaY = (dragState.startY ?? e.clientY) - e.clientY;
+      const deltaVol = deltaY / innerH;
+      const origKfs = dragState.origKeyframes || [];
+      const xInLane = lane
+        ? clamp(e.clientX - lane.getBoundingClientRect().left, 16, trackWidth - 16)
+        : 40;
+
+      if (origKfs.length === 0) {
+        const nextVol = Number(clamp(dragState.origStart + deltaVol, 0, 1).toFixed(2));
+        onSetAudioBaseVolume(dragState.trackKind, nextVol);
+        setLineDragBadge({ track: dragState.trackKind, x: xInLane, vol: nextVol });
+        return;
+      }
+
+      const segIdx = dragState.segIdx ?? 0;
+      const targetIds = new Set<string>();
+      if (segIdx <= 0) {
+        targetIds.add(origKfs[0].id);
+      } else if (segIdx >= origKfs.length) {
+        targetIds.add(origKfs[origKfs.length - 1].id);
+      } else {
+        targetIds.add(origKfs[segIdx - 1].id);
+        targetIds.add(origKfs[segIdx].id);
+      }
+
+      const updated = origKfs.map((kf) =>
+        targetIds.has(kf.id)
+          ? { ...kf, volume: Number(clamp(kf.volume + deltaVol, 0, 1).toFixed(2)) }
+          : kf
+      );
+      const sampleTarget = updated.find((kf) => targetIds.has(kf.id)) || updated[0];
+      onUpdateAudioKeyframes(dragState.trackKind, updated);
+      setLineDragBadge({
+        track: dragState.trackKind,
+        x: xInLane,
+        vol: sampleTarget ? sampleTarget.volume : clamp(dragState.origStart + deltaVol, 0, 1),
+      });
       return;
     }
 
@@ -257,7 +458,9 @@ export function Timeline({
     const deltaT = deltaX / pxPerSec;
 
     if (dragState.kind === "playhead") {
-      onSeek(clamp(dragState.origStart + deltaT, 0, totalDuration));
+      const nextT = clamp(dragState.origStart + deltaT, 0, totalDuration);
+      if (onScrub) onScrub(nextT);
+      else onSeek(nextT);
       return;
     }
 
@@ -309,8 +512,17 @@ export function Timeline({
         .filter((c) => c.start >= dragState.origEnd - 0.01)
         .sort((a, b) => a.start - b.start)[0];
 
-      const minBound = prevCue ? Number(prevCue.end.toFixed(2)) : 0;
-      const maxBound = nextCue ? Number(nextCue.start.toFixed(2)) : Number(duration.toFixed(2));
+      // Alt+drag duplicates can slide freely forward or backward past other cues.
+      const minBound = dragState.isAltDuplicate
+        ? 0
+        : prevCue
+        ? Number(prevCue.end.toFixed(2))
+        : 0;
+      const maxBound = dragState.isAltDuplicate
+        ? Number(duration.toFixed(2))
+        : nextCue
+        ? Number(nextCue.start.toFixed(2))
+        : Number(duration.toFixed(2));
 
       if (dragState.kind === "cue-move") {
         const len = Number((dragState.origEnd - dragState.origStart).toFixed(2));
@@ -324,19 +536,39 @@ export function Timeline({
 
         // Collect all magnetic snap targets (adjacent cues AND playhead at any position)
         const candidates: Array<{ dist: number; start: number; guide: number }> = [];
-        if (prevCue) {
-          candidates.push({
-            dist: Math.abs(nextStart - minBound),
-            start: minBound,
-            guide: sourceToTimelineTime(minBound),
-          });
-        }
-        if (nextCue) {
-          candidates.push({
-            dist: Math.abs(maxBound - nextEnd),
-            start: maxStart,
-            guide: sourceToTimelineTime(maxBound),
-          });
+        if (dragState.isAltDuplicate) {
+          for (const oc of others) {
+            if (oc.end >= minBound && oc.end <= maxStart) {
+              candidates.push({
+                dist: Math.abs(nextStart - oc.end),
+                start: oc.end,
+                guide: sourceToTimelineTime(oc.end),
+              });
+            }
+            const startBeforeOther = oc.start - len;
+            if (startBeforeOther >= minBound && startBeforeOther <= maxStart) {
+              candidates.push({
+                dist: Math.abs(nextEnd - oc.start),
+                start: startBeforeOther,
+                guide: sourceToTimelineTime(oc.start),
+              });
+            }
+          }
+        } else {
+          if (prevCue) {
+            candidates.push({
+              dist: Math.abs(nextStart - minBound),
+              start: minBound,
+              guide: sourceToTimelineTime(minBound),
+            });
+          }
+          if (nextCue) {
+            candidates.push({
+              dist: Math.abs(maxBound - nextEnd),
+              start: maxStart,
+              guide: sourceToTimelineTime(maxBound),
+            });
+          }
         }
         if (playheadSrc !== null) {
           // Snap cue START edge to playhead
@@ -439,8 +671,12 @@ export function Timeline({
   };
 
   const handlePointerUp = () => {
+    if (dragState?.kind === "playhead") {
+      onScrubEnd?.();
+    }
     setDragState(null);
     setSnapGuideTime(null);
+    setLineDragBadge(null);
   };
 
   const startAudioHeightResize = (e: React.PointerEvent) => {
@@ -507,9 +743,8 @@ export function Timeline({
       ctx.stroke();
     });
 
-    const wf = project.waveform;
-    const mediaDur = Math.max(0.01, project.media.duration);
-    if (wf.length === 0 || segments.length === 0) {
+    const hasAnyClipWf = segments.some((s) => (s.clip.waveform?.length ?? 0) > 0);
+    if ((project.waveform.length === 0 && !hasAnyClipWf) || segments.length === 0) {
       ctx.restore();
       return;
     }
@@ -520,14 +755,21 @@ export function Timeline({
     const playheadX = timelineTime * pxPerSec;
 
     for (const seg of segments) {
+      const segWf = seg.clip.waveform && seg.clip.waveform.length > 0 ? seg.clip.waveform : project.waveform;
+      const segMediaDur = Math.max(0.01, seg.clip.mediaDuration || project.media.duration);
       const segStartX = seg.timelineStart * pxPerSec;
       const segEndX = seg.timelineEnd * pxPerSec;
-      const srcStartRatio = clamp(seg.clip.sourceStart / mediaDur, 0, 1);
-      const srcEndRatio = clamp(seg.clip.sourceEnd / mediaDur, 0, 1);
+      const srcStartRatio = clamp(seg.clip.sourceStart / segMediaDur, 0, 1);
+      const srcEndRatio = clamp(seg.clip.sourceEnd / segMediaDur, 0, 1);
 
       // Subtle clip region backdrop on audio lane
       ctx.fillStyle = isLight ? "rgba(24,24,27,0.03)" : "rgba(255,255,255,0.025)";
       ctx.fillRect(segStartX, 2, Math.max(0, segEndX - segStartX - 1), height - 4);
+      if (segWf.length === 0) {
+        ctx.fillStyle = isLight ? "rgba(24,24,27,0.18)" : "rgba(255,255,255,0.14)";
+        ctx.fillRect(segStartX, 0, 1, height);
+        continue;
+      }
 
       const firstBarX = Math.floor(segStartX / barPitch) * barPitch;
       for (let x = firstBarX; x < segEndX - 1; x += barPitch) {
@@ -535,20 +777,30 @@ export function Timeline({
         const tFrac = clamp((x - segStartX) / Math.max(1, segEndX - segStartX), 0, 1);
         const sRatio = srcStartRatio + tFrac * (srcEndRatio - srcStartRatio);
         // Sample max amplitude in this pixel bucket so sharp transients never vanish
-        const iCenter = Math.floor(sRatio * (wf.length - 1));
+        const iCenter = Math.floor(sRatio * (segWf.length - 1));
         const nextFrac = clamp((x + barPitch - segStartX) / Math.max(1, segEndX - segStartX), 0, 1);
         const nextRatio = srcStartRatio + nextFrac * (srcEndRatio - srcStartRatio);
-        const iEnd = Math.min(wf.length - 1, Math.max(iCenter, Math.floor(nextRatio * (wf.length - 1))));
-        let amp = wf[iCenter] || 0;
+        const iEnd = Math.min(
+          segWf.length - 1,
+          Math.max(iCenter, Math.floor(nextRatio * (segWf.length - 1)))
+        );
+        let amp = segWf[iCenter] || 0;
         for (let k = iCenter; k <= iEnd; k++) {
-          if (wf[k] > amp) amp = wf[k];
+          if (segWf[k] > amp) amp = segWf[k];
         }
 
-        const halfH = Math.max(1.5, amp * maxHalfH);
+        const barTime = x / pxPerSec;
+        const envVol = mainAudio.muted ? 0 : getEnvelopeVolumeAtTime(mainAudio, barTime, 1);
+        const halfH = Math.max(envVol <= 0.01 ? 0.8 : 1.2, amp * envVol * maxHalfH);
         const isPlayed = x <= playheadX;
-        const isPeak = amp > 0.72;
+        const isPeak = amp * envVol > 0.72;
+        const isSilenced = mainAudio.muted || envVol <= 0.02;
 
-        if (isPlayed) {
+        if (isSilenced) {
+          ctx.fillStyle = isLight
+            ? "rgba(100, 116, 139, 0.2)"
+            : "rgba(148, 163, 184, 0.16)";
+        } else if (isPlayed) {
           ctx.fillStyle = isLight
             ? isPeak
               ? "rgba(180, 83, 9, 0.92)"
@@ -577,6 +829,7 @@ export function Timeline({
   }, [
     project.waveform,
     project.media.duration,
+    mainAudio,
     segments,
     trackWidth,
     audioHeight,
@@ -586,12 +839,130 @@ export function Timeline({
     theme,
   ]);
 
+  // Shared helper to draw real-time volume-scaled waveform for Trilha & Efeitos tracks
+  const drawAudioTrackWaveform = (
+    canvas: HTMLCanvasElement | null,
+    track: ProjectState["soundtrack"] | undefined,
+    height: number,
+    defaultVol: number,
+    playedRgb: [number, number, number],
+    unplayedRgb: [number, number, number],
+    endColor: string
+  ) => {
+    if (!canvas || !track?.url) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = trackWidth;
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, width, height);
+
+    const isLight = theme === "light";
+    const midY = height / 2;
+    const wf = track.waveform || [];
+    const dur = Math.max(0.1, track.duration || totalDuration);
+    const trackEndX = Math.min(width, dur * pxPerSec);
+    const playheadX = timelineTime * pxPerSec;
+
+    if (wf.length > 0) {
+      const barPitch = 3;
+      const barW = 2;
+      const maxHalfH = Math.max(6, midY - 9);
+      for (let x = 0; x < trackEndX; x += barPitch) {
+        const ratio = clamp(x / Math.max(1, dur * pxPerSec), 0, 1);
+        const idx = Math.floor(ratio * (wf.length - 1));
+        const amp = wf[idx] || 0;
+        const barTime = x / pxPerSec;
+        const envVol = track.muted ? 0 : getEnvelopeVolumeAtTime(track, barTime, defaultVol);
+        const halfH = Math.max(envVol <= 0.01 ? 0.8 : 1.1, amp * envVol * maxHalfH);
+        const isSilenced = track.muted || envVol <= 0.02;
+        const isPlayed = x <= playheadX;
+
+        if (isSilenced) {
+          ctx.fillStyle = isLight
+            ? "rgba(100,116,139,0.2)"
+            : "rgba(148,163,184,0.16)";
+        } else if (isPlayed) {
+          ctx.fillStyle = `rgba(${playedRgb[0]},${playedRgb[1]},${playedRgb[2]},${isLight ? 0.65 : 0.58})`;
+        } else {
+          ctx.fillStyle = `rgba(${unplayedRgb[0]},${unplayedRgb[1]},${unplayedRgb[2]},${isLight ? 0.38 : 0.32})`;
+        }
+        ctx.fillRect(x, midY - halfH, barW, halfH * 2);
+      }
+    }
+
+    if (dur < totalDuration) {
+      ctx.fillStyle = endColor;
+      ctx.fillRect(trackEndX, 0, 1, height);
+    }
+
+    ctx.restore();
+  };
+
+  // Draw background soundtrack waveform scaled in real time by volume envelope
+  useEffect(() => {
+    if (!hasSoundtrack) return;
+    const isLight = theme === "light";
+    drawAudioTrackWaveform(
+      soundtrackCanvasRef.current,
+      soundtrack,
+      soundtrackHeight,
+      0.35,
+      isLight ? [4, 120, 87] : [52, 211, 153],
+      isLight ? [5, 150, 105] : [52, 211, 153],
+      isLight ? "rgba(5,150,105,0.35)" : "rgba(52,211,153,0.35)"
+    );
+  });
+
+  // Draw SFX effects waveform scaled in real time by volume envelope
+  useEffect(() => {
+    if (!hasSfx) return;
+    const isLight = theme === "light";
+    drawAudioTrackWaveform(
+      sfxCanvasRef.current,
+      sfx,
+      sfxHeight,
+      0.75,
+      isLight ? [3, 105, 161] : [56, 189, 248],
+      isLight ? [2, 132, 199] : [56, 189, 248],
+      isLight ? "rgba(2,132,199,0.35)" : "rgba(56,189,248,0.35)"
+    );
+  });
+
   const startCueDrag = (
     e: React.PointerEvent,
     cue: CaptionCue,
     kind: "cue-move" | "cue-left" | "cue-right"
   ) => {
     e.stopPropagation();
+    if (kind === "cue-move" && e.altKey) {
+      const newId = `cue-dup-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      onDuplicateCue(cue.id, newId);
+      onSelectCue(newId);
+      onSelectClip(null);
+      setDragState({
+        kind: "cue-move",
+        cueId: newId,
+        isAltDuplicate: true,
+        startX: e.clientX,
+        origStart: cue.start,
+        origEnd: cue.end,
+      });
+      try {
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     onSelectCue(cue.id);
     onSelectClip(null);
     setDragState({
@@ -670,12 +1041,278 @@ export function Timeline({
   const toolbarTransitionClip =
     selectedSegmentIdx > 0 ? segments[selectedSegmentIdx]?.clip || null : null;
 
-  const hasSelection = Boolean(selectedCueId || selectedClipId);
+  const renderVolumeEnvelopeOverlay = (
+    trackKind: AudioTrackKind,
+    envelope: AudioVolumeEnvelope,
+    sortedKfs: VolumeKeyframe[],
+    laneHeight: number,
+    maxDur: number,
+    defaultVol: number,
+    palette: {
+      strokeLight: string;
+      strokeDark: string;
+      fillLight: string;
+      fillDark: string;
+      diamondBg: string;
+    }
+  ) => {
+    const padY = 10;
+    const innerH = Math.max(12, laneHeight - padY * 2);
+    const endX = Math.min(trackWidth, Math.max(0.1, maxDur) * pxPerSec);
+    const baseVol = clamp(envelope.volume ?? defaultVol, 0, 1);
+    const volToY = (v: number) => padY + (1 - clamp(v, 0, 1)) * innerH;
+
+    const linePoints: Array<{ x: number; y: number }> =
+      sortedKfs.length === 0
+        ? [
+            { x: 0, y: volToY(baseVol) },
+            { x: endX, y: volToY(baseVol) },
+          ]
+        : [
+            { x: 0, y: volToY(sortedKfs[0].volume) },
+            ...sortedKfs.map((kf) => ({
+              x: clamp(kf.time * pxPerSec, 0, endX),
+              y: volToY(kf.volume),
+            })),
+            {
+              x: endX,
+              y: volToY(sortedKfs[sortedKfs.length - 1].volume),
+            },
+          ];
+
+    const polylinePts = linePoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const areaPts = `0,${laneHeight} ${polylinePts} ${endX.toFixed(1)},${laneHeight}`;
+    const strokeColor = envelope.muted
+      ? "#64748B"
+      : theme === "light"
+      ? palette.strokeLight
+      : palette.strokeDark;
+    const fillColor = envelope.muted
+      ? "rgba(100,116,139,0.06)"
+      : theme === "light"
+      ? palette.fillLight
+      : palette.fillDark;
+
+    return (
+      <>
+        {/* 50% Guide */}
+        <div
+          className="absolute left-0 right-0 border-t border-dashed border-white/[0.06] pointer-events-none"
+          style={{ top: `${volToY(0.5)}px` }}
+        />
+        {/* Volume Automation SVG Area + Visible Line + Draggable Segment Hit Targets */}
+        <svg
+          width={trackWidth}
+          height={laneHeight}
+          className="absolute inset-0 pointer-events-none"
+        >
+          <polygon points={areaPts} fill={fillColor} />
+          <polyline
+            points={polylinePts}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth={2}
+            strokeLinejoin="round"
+          />
+          {linePoints.slice(0, -1).map((p1, idx) => {
+            const p2 = linePoints[idx + 1];
+            const isHovered =
+              hoveredLineSeg?.track === trackKind && hoveredLineSeg.segIdx === idx;
+            const isDraggingThis =
+              dragState?.kind === "volume-line" &&
+              dragState.trackKind === trackKind &&
+              dragState.segIdx === idx;
+
+            return (
+              <g key={`${trackKind}-seg-${idx}`}>
+                {(isHovered || isDraggingThis) && (
+                  <line
+                    x1={p1.x}
+                    y1={p1.y}
+                    x2={p2.x}
+                    y2={p2.y}
+                    stroke={strokeColor}
+                    strokeWidth={4}
+                    strokeOpacity={0.55}
+                    className="pointer-events-none"
+                  />
+                )}
+                <line
+                  x1={p1.x}
+                  y1={p1.y}
+                  x2={p2.x}
+                  y2={p2.y}
+                  stroke="transparent"
+                  strokeWidth={14}
+                  className="pointer-events-auto cursor-ns-resize"
+                  onPointerEnter={() => setHoveredLineSeg({ track: trackKind, segIdx: idx })}
+                  onPointerLeave={() =>
+                    setHoveredLineSeg((prev) =>
+                      prev && prev.track === trackKind && prev.segIdx === idx ? null : prev
+                    )
+                  }
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setSelectedKeyframe(null);
+                    setDragState({
+                      kind: "volume-line",
+                      trackKind,
+                      segIdx: idx,
+                      laneHeight,
+                      origKeyframes: sortedKfs.map((kf) => ({ ...kf })),
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origStart: baseVol,
+                      origEnd: baseVol,
+                    });
+                    const rect = getLaneRef(trackKind)?.getBoundingClientRect();
+                    setLineDragBadge({
+                      track: trackKind,
+                      x: rect ? clamp(e.clientX - rect.left, 16, trackWidth - 16) : 40,
+                      vol:
+                        sortedKfs.length === 0
+                          ? baseVol
+                          : idx <= 0
+                          ? sortedKfs[0].volume
+                          : idx >= sortedKfs.length
+                          ? sortedKfs[sortedKfs.length - 1].volume
+                          : (sortedKfs[idx - 1].volume + sortedKfs[idx].volume) / 2,
+                    });
+                    try {
+                      (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                />
+              </g>
+            );
+          })}
+        </svg>
+
+        {/* Live Vertical Line Drag Readout */}
+        {lineDragBadge?.track === trackKind && (
+          <div
+            className="absolute top-1 z-30 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/85 border border-white/15 font-mono-tabular text-[9px] text-amber-200 pointer-events-none whitespace-nowrap"
+            style={{ left: `${lineDragBadge.x}px` }}
+          >
+            {Math.round(lineDragBadge.vol * 100)}%
+          </div>
+        )}
+
+        {/* Interactive Draggable Keyframe Diamonds (above playhead hitbox z-40 so always clickable/deletable) */}
+        {sortedKfs.map((kf) => {
+          const left = clamp(kf.time * pxPerSec, 7, Math.max(7, endX));
+          const top = volToY(kf.volume);
+          const isSel =
+            selectedKeyframe?.track === trackKind && selectedKeyframe.id === kf.id;
+          const isDragging =
+            dragState?.kind === "audio-kf" &&
+            dragState.trackKind === trackKind &&
+            dragState.kfId === kf.id;
+          const showBelow = top < 28;
+          const badgeOffsetX = Math.max(40, Math.min(trackWidth - 44, left));
+
+          return (
+            <div key={kf.id}>
+              <div
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setSelectedKeyframe({ track: trackKind, id: kf.id });
+                  onSelectCue(null);
+                  onSelectClip(null);
+                  setDragState({
+                    kind: "audio-kf",
+                    trackKind,
+                    kfId: kf.id,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origStart: kf.time,
+                    origEnd: kf.volume,
+                  });
+                  try {
+                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setDragState(null);
+                  onDeleteAudioKeyframe(trackKind, kf.id);
+                  if (isSel) setSelectedKeyframe(null);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDragState(null);
+                  onDeleteAudioKeyframe(trackKind, kf.id);
+                  if (isSel) setSelectedKeyframe(null);
+                }}
+                className={`absolute w-3.5 h-3.5 -ml-[7px] -mt-[7px] rotate-45 rounded-[2px] border z-[45] cursor-move transition-transform ${
+                  isDragging
+                    ? "bg-amber-400 border-amber-100 scale-125 shadow-[0_0_8px_rgba(251,191,36,0.9)]"
+                    : isSel
+                    ? "bg-amber-400 border-white scale-115 shadow-[0_0_6px_rgba(251,191,36,0.6)]"
+                    : `${palette.diamondBg} border-zinc-950 hover:scale-125 hover:bg-amber-300`
+                }`}
+                style={{ left: `${left}px`, top: `${top}px` }}
+                title={`Volume: ${Math.round(kf.volume * 100)}% em ${kf.time.toFixed(2)}s — arraste para ajustar · Delete/duplo clique/botão direito remove`}
+              />
+              {(isDragging || isSel) && (
+                <div
+                  className="absolute -translate-x-1/2 z-[46] flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/90 border border-white/15 font-mono-tabular text-[9px] text-amber-200 whitespace-nowrap shadow-lg"
+                  style={{
+                    left: `${badgeOffsetX}px`,
+                    top: showBelow ? `${top + 11}px` : `${top - 25}px`,
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  <span>
+                    {Math.round(kf.volume * 100)}% · {kf.time.toFixed(1)}s
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteAudioKeyframe(trackKind, kf.id);
+                      setSelectedKeyframe(null);
+                    }}
+                    className="p-0.5 -mr-0.5 rounded text-rose-400 hover:text-rose-200 hover:bg-rose-500/20 transition-colors"
+                    title="Remover keyframe"
+                    aria-label="Remover keyframe"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  const hasSelection = Boolean(selectedCueId || selectedClipId || selectedKeyframe);
 
   return (
     <div
       className="flex flex-col bg-[#111317] border-t border-white/[0.08] select-none shrink-0 relative"
-      style={{ height: `${202 + audioHeight}px`, maxHeight: "56vh" }}
+      style={{
+        height: `${202 + audioHeight + soundtrackHeight + sfxHeight}px`,
+        maxHeight: "66vh",
+      }}
+      onPointerDownCapture={(e) => {
+        if (!editingCueId) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[data-cue-editor="true"]')) return;
+        setEditingCueId(null);
+      }}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
@@ -809,6 +1446,7 @@ export function Timeline({
       {/* Floating Caption Text Editor Popover (double-click on timeline caption) */}
       {editingCue && (
         <div
+          data-cue-editor="true"
           className="fixed sm:absolute bottom-3 left-3 right-3 sm:left-36 sm:right-auto sm:bottom-[calc(100%+8px)] z-50 sm:w-80 p-3.5 rounded-xl bg-[#171A21] border border-white/[0.12] shadow-2xl space-y-3"
           onClick={(e) => e.stopPropagation()}
         >
@@ -1206,7 +1844,7 @@ export function Timeline({
             )}
           </div>
           <div
-            className="px-2 sm:px-2.5 flex flex-col justify-center gap-1.5 text-[11px] font-medium text-zinc-400"
+            className="px-2 sm:px-2.5 border-b border-white/[0.05] flex flex-col justify-center gap-1.5 text-[11px] font-medium text-zinc-400"
             style={{ height: `${audioHeight}px` }}
           >
             <div className="flex items-center justify-between gap-0.5 sm:gap-1">
@@ -1214,35 +1852,229 @@ export function Timeline({
                 <AudioLines className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
                 <span className="truncate">Áudio</span>
               </span>
-              <div className="flex items-center gap-0.5">
+              <div className="flex items-center gap-0.5 shrink-0">
                 <button
-                  onClick={() => setAudioHeight((h) => clamp(h - 24, 44, 220))}
-                  className="p-0.5 rounded text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
-                  title="Diminuir altura da faixa de áudio"
-                  aria-label="Diminuir altura da faixa de áudio"
+                  onClick={() => onToggleAudioMute("main")}
+                  className={`p-0.5 rounded transition-colors ${
+                    mainAudio.muted
+                      ? "text-rose-400 bg-rose-500/15"
+                      : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08]"
+                  }`}
+                  title={mainAudio.muted ? "Ativar som do vídeo" : "Silenciar áudio do vídeo"}
+                  aria-label={mainAudio.muted ? "Ativar som do vídeo" : "Silenciar áudio do vídeo"}
                 >
-                  <Minus className="w-3 h-3" />
+                  {mainAudio.muted ? (
+                    <VolumeX className="w-3 h-3" />
+                  ) : (
+                    <Volume2 className="w-3 h-3" />
+                  )}
                 </button>
                 <button
-                  onClick={() => setAudioHeight((h) => clamp(h + 24, 44, 220))}
-                  className="p-0.5 rounded text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
-                  title="Aumentar altura da faixa de áudio"
-                  aria-label="Aumentar altura da faixa de áudio"
+                  onClick={onClearMainAudio}
+                  className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                  title="Deletar áudio da faixa"
+                  aria-label="Deletar áudio da faixa"
                 >
-                  <Plus className="w-3 h-3" />
+                  <Trash2 className="w-3 h-3" />
                 </button>
               </div>
             </div>
-            {audioHeight >= 60 && (
-              <span className="text-[9px] font-mono-tabular text-zinc-600 pl-5 leading-none">
-                {audioHeight}px
+            <div className="flex items-center gap-1 pl-0.5" title="Volume do áudio do vídeo">
+              <span className="font-mono-tabular text-[9px] text-zinc-400 w-7 shrink-0 leading-none">
+                {Math.round((mainAudio.volume ?? 1) * 100)}%
               </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={mainAudio.volume ?? 1}
+                onChange={(e) => onSetAudioBaseVolume("main", Number(e.target.value))}
+                className="studio-range flex-1 min-w-0"
+                aria-label="Volume do áudio do vídeo"
+              />
+            </div>
+          </div>
+
+          {/* Track 5 Header: Trilha (Música / Keyframes de Volume) */}
+          <div
+            className="px-2 sm:px-2.5 border-b border-white/[0.05] flex flex-col justify-center gap-1 text-[11px] font-medium text-emerald-300/90 bg-emerald-500/[0.05]"
+            style={{ height: `${soundtrackHeight}px` }}
+          >
+            <div className="flex items-center justify-between gap-0.5 sm:gap-1">
+              <span className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+                <Music className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">Trilha</span>
+              </span>
+              {hasSoundtrack ? (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    onClick={() => onToggleAudioMute("soundtrack")}
+                    className={`p-0.5 rounded transition-colors ${
+                      soundtrack?.muted
+                        ? "text-rose-400 bg-rose-500/15"
+                        : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08]"
+                    }`}
+                    title={soundtrack?.muted ? "Ativar som da trilha" : "Silenciar trilha"}
+                    aria-label={soundtrack?.muted ? "Ativar som da trilha" : "Silenciar trilha"}
+                  >
+                    {soundtrack?.muted ? (
+                      <VolumeX className="w-3 h-3" />
+                    ) : (
+                      <Volume2 className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (selectedKeyframe?.track === "soundtrack") setSelectedKeyframe(null);
+                      onClearSoundtrack();
+                    }}
+                    className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                    title="Remover trilha"
+                    aria-label="Remover trilha"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={onOpenSoundtrackPicker}
+                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 transition-colors shrink-0"
+                  title="Inserir áudio de trilha sonora"
+                >
+                  + Áudio
+                </button>
+              )}
+            </div>
+            {hasSoundtrack && (
+              <div className="flex items-center justify-between gap-1 pl-0.5">
+                {selectedSoundtrackKf ? (
+                  <>
+                    <span className="font-mono-tabular text-[9px] text-emerald-200 leading-none">
+                      KF {Math.round(selectedSoundtrackKf.volume * 100)}%
+                    </span>
+                    <button
+                      onClick={() => {
+                        onDeleteAudioKeyframe("soundtrack", selectedSoundtrackKf.id);
+                        setSelectedKeyframe(null);
+                      }}
+                      className="text-[9px] text-rose-400 hover:text-rose-300 leading-none"
+                      title="Remover keyframe selecionado"
+                    >
+                      remover
+                    </button>
+                  </>
+                ) : (
+                  <label className="flex items-center gap-1 w-full" title="Volume base da trilha">
+                    <span className="font-mono-tabular text-[9px] text-zinc-400 w-7 shrink-0 leading-none">
+                      {Math.round((soundtrack?.volume ?? 0.35) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={soundtrack?.volume ?? 0.35}
+                      onChange={(e) => onSetAudioBaseVolume("soundtrack", Number(e.target.value))}
+                      className="studio-range flex-1 min-w-0"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Track 6 Header: Efeitos (SFX / Keyframes de Volume) */}
+          <div
+            className="px-2 sm:px-2.5 flex flex-col justify-center gap-1 text-[11px] font-medium text-sky-300/90 bg-sky-500/[0.05]"
+            style={{ height: `${sfxHeight}px` }}
+          >
+            <div className="flex items-center justify-between gap-0.5 sm:gap-1">
+              <span className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+                <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">Efeitos</span>
+              </span>
+              {hasSfx ? (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    onClick={() => onToggleAudioMute("sfx")}
+                    className={`p-0.5 rounded transition-colors ${
+                      sfx?.muted
+                        ? "text-rose-400 bg-rose-500/15"
+                        : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08]"
+                    }`}
+                    title={sfx?.muted ? "Ativar som dos efeitos" : "Silenciar efeitos"}
+                    aria-label={sfx?.muted ? "Ativar som dos efeitos" : "Silenciar efeitos"}
+                  >
+                    {sfx?.muted ? (
+                      <VolumeX className="w-3 h-3" />
+                    ) : (
+                      <Volume2 className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (selectedKeyframe?.track === "sfx") setSelectedKeyframe(null);
+                      onClearSfx();
+                    }}
+                    className="p-0.5 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                    title="Remover efeitos"
+                    aria-label="Remover efeitos"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={onOpenSfxPicker}
+                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 transition-colors shrink-0"
+                  title="Inserir áudio de efeitos sonoros"
+                >
+                  + Áudio
+                </button>
+              )}
+            </div>
+            {hasSfx && (
+              <div className="flex items-center justify-between gap-1 pl-0.5">
+                {selectedSfxKf ? (
+                  <>
+                    <span className="font-mono-tabular text-[9px] text-sky-200 leading-none">
+                      KF {Math.round(selectedSfxKf.volume * 100)}%
+                    </span>
+                    <button
+                      onClick={() => {
+                        onDeleteAudioKeyframe("sfx", selectedSfxKf.id);
+                        setSelectedKeyframe(null);
+                      }}
+                      className="text-[9px] text-rose-400 hover:text-rose-300 leading-none"
+                      title="Remover keyframe selecionado"
+                    >
+                      remover
+                    </button>
+                  </>
+                ) : (
+                  <label className="flex items-center gap-1 w-full" title="Volume base dos efeitos">
+                    <span className="font-mono-tabular text-[9px] text-zinc-400 w-7 shrink-0 leading-none">
+                      {Math.round((sfx?.volume ?? 0.75) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={sfx?.volume ?? 0.75}
+                      onChange={(e) => onSetAudioBaseVolume("sfx", Number(e.target.value))}
+                      className="studio-range flex-1 min-w-0"
+                    />
+                  </label>
+                )}
+              </div>
             )}
           </div>
         </div>
 
         {/* Tracks Canvas */}
-        <div className="relative flex-1" style={{ minWidth: `${trackWidth}px` }}>
+        <div ref={tracksCanvasRef} className="relative flex-1" style={{ minWidth: `${trackWidth}px` }}>
           {/* Ruler */}
           <div
             onPointerDown={handleRulerPointerDown}
@@ -1451,6 +2283,28 @@ export function Timeline({
               </>
             )}
 
+            {/* "+" Button Before CTA Outro to Add More Videos */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onAppendVideo();
+              }}
+              className="absolute top-1/2 -translate-y-1/2 z-20 w-7 h-7 rounded-lg bg-[#1B1E25] hover:bg-amber-500/25 border border-dashed border-amber-400/60 hover:border-amber-300 text-amber-300 flex items-center justify-center transition-colors shadow-sm"
+              style={{
+                left: `${
+                  (project.outro?.enabled
+                    ? outroStart + Math.max(54 / pxPerSec, outroDuration)
+                    : outroStart) *
+                    pxPerSec +
+                  10
+                }px`,
+              }}
+              title="Adicionar mais vídeos na timeline"
+              aria-label="Adicionar mais vídeos na timeline"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+
             {/* "+" Button at End of Video Track to Add / Switch CTA Outro */}
             <button
               onClick={(e) => {
@@ -1467,7 +2321,7 @@ export function Timeline({
                     ? outroStart + Math.max(54 / pxPerSec, outroDuration)
                     : outroStart) *
                     pxPerSec +
-                  10
+                  44
                 }px`,
               }}
               title="Adicionar finalização de vídeo com CTA (vídeo, imagem ou texto)"
@@ -1521,12 +2375,14 @@ export function Timeline({
                         setEditingCueId(cue.id);
                       }}
                       className={`group absolute top-1.5 bottom-1.5 rounded-md border px-2 flex items-center text-[11px] font-medium overflow-hidden cursor-grab active:cursor-grabbing transition-colors ${
-                        isSelected
+                        dragState?.isAltDuplicate && dragState.cueId === cue.id
+                          ? "z-20 bg-amber-500/45 border-amber-300 text-white ring-2 ring-amber-300/70"
+                          : isSelected
                           ? "bg-indigo-500/50 border-indigo-300 text-white ring-1 ring-indigo-300/60"
                           : "bg-indigo-500/25 border-indigo-400/60 text-indigo-100 hover:bg-indigo-500/35 hover:border-indigo-300/80"
                       }`}
                       style={{ left: `${left}px`, width: `${width}px` }}
-                      title={`${cue.text} — clique duas vezes para editar o texto aqui`}
+                      title={`${cue.text} — duplo clique editar · Alt+arrastar duplicar · Ctrl+C/V copiar/colar`}
                     >
                       {!touchesPrev && (
                         <div
@@ -1567,11 +2423,28 @@ export function Timeline({
             })()}
           </div>
 
-          {/* Track 4: Áudio / Forma de Onda de Alta Precisão */}
+          {/* Track 4: Áudio do Vídeo / Forma de Onda com Keyframes de Volume */}
           <div
-            className="relative bg-[#0B0C0F] cursor-crosshair"
+            ref={mainAudioLaneRef}
+            className="relative bg-[#0B0C0F] border-b border-white/[0.05] cursor-crosshair overflow-hidden"
             style={{ height: `${audioHeight}px` }}
-            onPointerDown={handleRulerPointerDown}
+            onPointerDown={(e) => {
+              if (e.detail >= 2) return;
+              if (e.target === e.currentTarget || (e.target as HTMLElement).tagName === "CANVAS") {
+                if (selectedKeyframe?.track === "main") setSelectedKeyframe(null);
+                handleRulerPointerDown(e);
+              }
+            }}
+            onDoubleClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const padY = 10;
+              const innerH = Math.max(12, rect.height - padY * 2);
+              const clickT = Number(clamp((e.clientX - rect.left) / pxPerSec, 0, Math.max(0.1, totalDuration)).toFixed(2));
+              const relY = clamp((e.clientY - rect.top - padY) / innerH, 0, 1);
+              const clickVol = Number((1 - relY).toFixed(2));
+              const newId = onAddAudioKeyframe("main", clickT, clickVol);
+              setSelectedKeyframe({ track: "main", id: newId });
+            }}
             onMouseMove={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const t = clamp((e.clientX - rect.left) / pxPerSec, 0, totalDuration);
@@ -1589,7 +2462,25 @@ export function Timeline({
                 Sem áudio
               </div>
             )}
-            {audioHoverTime !== null && (
+            {renderVolumeEnvelopeOverlay(
+              "main",
+              mainAudio,
+              sortedMainKfs,
+              audioHeight,
+              totalDuration,
+              1,
+              {
+                strokeLight: "#D97706",
+                strokeDark: "#FBBF24",
+                fillLight: "rgba(217,119,6,0.08)",
+                fillDark: "rgba(251,191,36,0.08)",
+                diamondBg: "bg-amber-400",
+              }
+            )}
+            <div className="absolute bottom-1 right-2 text-[9px] text-zinc-500/80 pointer-events-none hidden sm:block">
+              Arraste a linha para ajustar volume · duplo clique adiciona keyframe
+            </div>
+            {audioHoverTime !== null && !dragState && (
               <div
                 className="absolute top-0 bottom-0 w-px bg-white/30 pointer-events-none"
                 style={{ left: `${audioHoverTime * pxPerSec}px` }}
@@ -1601,6 +2492,160 @@ export function Timeline({
             )}
           </div>
 
+          {/* Track 5: Trilha Sonora com Faixa de Volume por Keyframes */}
+          <div
+            ref={soundtrackLaneRef}
+            className="relative bg-[#090D0B] border-b border-white/[0.05] overflow-hidden"
+            style={{ height: `${soundtrackHeight}px` }}
+            onClick={(e) => {
+              if (!hasSoundtrack) return;
+              if (e.target === e.currentTarget || (e.target as HTMLElement).tagName === "CANVAS") {
+                if (selectedKeyframe?.track === "soundtrack") setSelectedKeyframe(null);
+              }
+            }}
+            onDoubleClick={(e) => {
+              if (!hasSoundtrack || !soundtrack) {
+                onOpenSoundtrackPicker();
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const padY = 10;
+              const innerH = Math.max(12, rect.height - padY * 2);
+              const maxKfT = getMaxTrackDuration("soundtrack");
+              const clickT = Number(clamp((e.clientX - rect.left) / pxPerSec, 0, maxKfT).toFixed(2));
+              const relY = clamp((e.clientY - rect.top - padY) / innerH, 0, 1);
+              const clickVol = Number((1 - relY).toFixed(2));
+              const newId = onAddAudioKeyframe("soundtrack", clickT, clickVol);
+              setSelectedKeyframe({ track: "soundtrack", id: newId });
+            }}
+          >
+            {!hasSoundtrack ? (
+              <button
+                type="button"
+                onClick={onOpenSoundtrackPicker}
+                className="w-full h-full px-3 flex items-center gap-2 text-[11px] text-emerald-400/80 hover:text-emerald-300 hover:bg-emerald-500/[0.06] transition-colors text-left"
+              >
+                <Music className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  Clique para inserir trilha sonora
+                </span>
+              </button>
+            ) : (
+              soundtrack && (
+                <>
+                  <canvas
+                    ref={soundtrackCanvasRef}
+                    className="block pointer-events-none"
+                    style={{ width: `${trackWidth}px`, height: `${soundtrackHeight}px` }}
+                  />
+                  {renderVolumeEnvelopeOverlay(
+                    "soundtrack",
+                    soundtrack,
+                    sortedSoundtrackKfs,
+                    soundtrackHeight,
+                    getMaxTrackDuration("soundtrack"),
+                    0.35,
+                    {
+                      strokeLight: "#059669",
+                      strokeDark: "#34D399",
+                      fillLight: "rgba(5,150,105,0.12)",
+                      fillDark: "rgba(52,211,153,0.14)",
+                      diamondBg: "bg-emerald-400",
+                    }
+                  )}
+                  <div className="absolute top-1 left-2 px-1.5 py-0.5 rounded bg-black/55 text-[9px] text-emerald-200/90 pointer-events-none flex items-center gap-1 max-w-[200px]">
+                    <span className="truncate">{soundtrack.name || "Trilha sonora"}</span>
+                    <span className="font-mono-tabular text-zinc-400 shrink-0">
+                      {sortedSoundtrackKfs.length > 0
+                        ? `${sortedSoundtrackKfs.length} KF`
+                        : `${Math.round(clamp(soundtrack.volume ?? 0.35, 0, 1) * 100)}%`}
+                    </span>
+                  </div>
+                  <div className="absolute bottom-1 right-2 text-[9px] text-zinc-500/80 pointer-events-none hidden sm:block">
+                    Arraste a linha para volume · duplo clique adiciona KF · botão direito remove
+                  </div>
+                </>
+              )
+            )}
+          </div>
+
+          {/* Track 6: Efeitos Sonoros (SFX) com Faixa de Volume por Keyframes */}
+          <div
+            ref={sfxLaneRef}
+            className="relative bg-[#090C0F] overflow-hidden"
+            style={{ height: `${sfxHeight}px` }}
+            onClick={(e) => {
+              if (!hasSfx) return;
+              if (e.target === e.currentTarget || (e.target as HTMLElement).tagName === "CANVAS") {
+                if (selectedKeyframe?.track === "sfx") setSelectedKeyframe(null);
+              }
+            }}
+            onDoubleClick={(e) => {
+              if (!hasSfx || !sfx) {
+                onOpenSfxPicker();
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const padY = 10;
+              const innerH = Math.max(12, rect.height - padY * 2);
+              const maxKfT = getMaxTrackDuration("sfx");
+              const clickT = Number(clamp((e.clientX - rect.left) / pxPerSec, 0, maxKfT).toFixed(2));
+              const relY = clamp((e.clientY - rect.top - padY) / innerH, 0, 1);
+              const clickVol = Number((1 - relY).toFixed(2));
+              const newId = onAddAudioKeyframe("sfx", clickT, clickVol);
+              setSelectedKeyframe({ track: "sfx", id: newId });
+            }}
+          >
+            {!hasSfx ? (
+              <button
+                type="button"
+                onClick={onOpenSfxPicker}
+                className="w-full h-full px-3 flex items-center gap-2 text-[11px] text-sky-400/80 hover:text-sky-300 hover:bg-sky-500/[0.06] transition-colors text-left"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  Clique para inserir efeitos sonoros
+                </span>
+              </button>
+            ) : (
+              sfx && (
+                <>
+                  <canvas
+                    ref={sfxCanvasRef}
+                    className="block pointer-events-none"
+                    style={{ width: `${trackWidth}px`, height: `${sfxHeight}px` }}
+                  />
+                  {renderVolumeEnvelopeOverlay(
+                    "sfx",
+                    sfx,
+                    sortedSfxKfs,
+                    sfxHeight,
+                    getMaxTrackDuration("sfx"),
+                    0.75,
+                    {
+                      strokeLight: "#0284C7",
+                      strokeDark: "#38BDF8",
+                      fillLight: "rgba(2,132,199,0.12)",
+                      fillDark: "rgba(56,189,248,0.14)",
+                      diamondBg: "bg-sky-400",
+                    }
+                  )}
+                  <div className="absolute top-1 left-2 px-1.5 py-0.5 rounded bg-black/55 text-[9px] text-sky-200/90 pointer-events-none flex items-center gap-1 max-w-[200px]">
+                    <span className="truncate">{sfx.name || "Efeitos sonoros"}</span>
+                    <span className="font-mono-tabular text-zinc-400 shrink-0">
+                      {sortedSfxKfs.length > 0
+                        ? `${sortedSfxKfs.length} KF`
+                        : `${Math.round(clamp(sfx.volume ?? 0.75, 0, 1) * 100)}%`}
+                    </span>
+                  </div>
+                  <div className="absolute bottom-1 right-2 text-[9px] text-zinc-500/80 pointer-events-none hidden sm:block">
+                    Arraste a linha para volume · duplo clique adiciona KF · botão direito remove
+                  </div>
+                </>
+              )
+            )}
+          </div>
+
           {/* Magnetic Snap Guide Line */}
           {snapGuideTime !== null && (
             <div
@@ -1609,12 +2654,15 @@ export function Timeline({
             />
           )}
 
-          {/* Vertical Playhead Line */}
+          {/* Vertical Playhead Line (head + full body draggable inside timeline) */}
           <div
-            className="absolute top-0 bottom-0 w-px bg-amber-400 pointer-events-none z-40"
+            onPointerDown={startPlayheadDrag}
+            className="absolute top-0 bottom-0 w-3 -ml-[6px] z-40 cursor-ew-resize group/playhead"
             style={{ left: `${timelineTime * pxPerSec}px` }}
+            title="Arraste a agulha para navegar na timeline"
           >
-            <div className="w-2.5 h-2.5 -ml-[4.5px] bg-amber-400 rotate-45 -mt-1 rounded-[1px]" />
+            <div className="w-2.5 h-2.5 bg-amber-400 rotate-45 -mt-1 rounded-[1px] mx-auto pointer-events-none transition-transform group-hover/playhead:scale-125" />
+            <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-px bg-amber-400 pointer-events-none transition-all group-hover/playhead:w-[2px] group-hover/playhead:shadow-[0_0_8px_rgba(251,191,36,0.9)]" />
           </div>
         </div>
       </div>

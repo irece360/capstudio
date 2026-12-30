@@ -34,8 +34,11 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
   const [selectedFormat, setSelectedFormat] = useState<SubtitleExportFormat>("srt");
   const [includeCoverOffset, setIncludeCoverOffset] = useState(true);
   const [videoScale, setVideoScale] = useState<number>(1);
+  const [videoFps, setVideoFps] = useState<number>(30);
+  const [videoFormat, setVideoFormat] = useState<"auto" | "mp4" | "webm">("auto");
   const [isExportingVideo, setIsExportingVideo] = useState(false);
   const [videoProgress, setVideoProgress] = useState(0);
+  const [videoStatus, setVideoStatus] = useState("Preparando exportação...");
   const abortRef = useRef<AbortController | null>(null);
 
   if (!open) return null;
@@ -105,18 +108,22 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
   const handleExportVideo = async () => {
     setIsExportingVideo(true);
     setVideoProgress(0);
+    setVideoStatus("Preparando exportação...");
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const { blob, ext } = await exportBurnedWebM(project, {
+      const { blob, ext, hasAudio } = await exportBurnedWebM(project, {
         scale: videoScale,
-        fps: 24,
+        fps: videoFps,
+        format: videoFormat,
         onProgress: setVideoProgress,
+        onStatus: setVideoStatus,
         signal: controller.signal,
       });
       downloadBlob(`${slug}.${ext}`, blob);
-      onNotify("success", `Vídeo legendado exportado em ${ext.toUpperCase()}.`);
+      const audioNote = hasAudio ? "com áudio" : project.media.kind === "demo" ? "modo demonstração" : "sem faixa de áudio";
+      onNotify("success", `Vídeo legendado exportado em ${ext.toUpperCase()} (${audioNote}).`);
     } catch (err) {
       if ((err as Error)?.message !== "Exportação cancelada.") {
         onNotify(
@@ -216,38 +223,71 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
             </button>
           </section>
 
-          {/* 2. Burned-in Video Export (WebM) */}
+          {/* 2. Burned-in Video Export (MP4 / WebM) */}
           <section className="pt-5 border-t border-white/[0.07] space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-2">
-              <div>
-                <h3 className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                  <Film className="w-3.5 h-3.5 text-amber-400" />
-                  Vídeo legendado (WebM / MP4)
-                </h3>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Renderiza capa, cortes, transições e legendas usando o melhor codec do navegador
-                </p>
-              </div>
-              <select
-                value={videoScale}
-                onChange={(e) => setVideoScale(Number(e.target.value))}
-                disabled={isExportingVideo}
-                className="w-full sm:w-auto bg-[#0D0E11] border border-white/[0.08] rounded-md px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none"
-                aria-label="Resolução de exportação"
-              >
-                <option value={0.75}>
-                  Compacto ({getDimensions(project.aspectRatio, 0.75).width}×
-                  {getDimensions(project.aspectRatio, 0.75).height})
-                </option>
-                <option value={1}>
-                  Padrão ({getDimensions(project.aspectRatio, 1).width}×
-                  {getDimensions(project.aspectRatio, 1).height})
-                </option>
-                <option value={1.5}>
-                  Alta ({getDimensions(project.aspectRatio, 1.5).width}×
-                  {getDimensions(project.aspectRatio, 1.5).height})
-                </option>
-              </select>
+            <div>
+              <h3 className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                <Film className="w-3.5 h-3.5 text-amber-400" />
+                Vídeo legendado (MP4 / WebM)
+              </h3>
+              <p className="text-[11px] text-zinc-400 mt-0.5">
+                Renderização quadro a quadro em alta definição com áudio sincronizado, cortes, transições e legendas
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-zinc-400 block">Resolução</span>
+                <select
+                  value={videoScale}
+                  onChange={(e) => setVideoScale(Number(e.target.value))}
+                  disabled={isExportingVideo}
+                  className="w-full bg-[#0D0E11] border border-white/[0.08] rounded-md px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none"
+                  aria-label="Resolução de exportação"
+                >
+                  <option value={0.75}>
+                    Compacto ({getDimensions(project.aspectRatio, 0.75).width}×
+                    {getDimensions(project.aspectRatio, 0.75).height})
+                  </option>
+                  <option value={1}>
+                    Padrão ({getDimensions(project.aspectRatio, 1).width}×
+                    {getDimensions(project.aspectRatio, 1).height})
+                  </option>
+                  <option value={1.5}>
+                    Alta ({getDimensions(project.aspectRatio, 1.5).width}×
+                    {getDimensions(project.aspectRatio, 1.5).height})
+                  </option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-zinc-400 block">Taxa de quadros</span>
+                <select
+                  value={videoFps}
+                  onChange={(e) => setVideoFps(Number(e.target.value))}
+                  disabled={isExportingVideo}
+                  className="w-full bg-[#0D0E11] border border-white/[0.08] rounded-md px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none"
+                  aria-label="Taxa de quadros"
+                >
+                  <option value={24}>24 fps (Cinema)</option>
+                  <option value={30}>30 fps (Padrão)</option>
+                  <option value={60}>60 fps (Fluido)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-zinc-400 block">Formato</span>
+                <select
+                  value={videoFormat}
+                  onChange={(e) => setVideoFormat(e.target.value as "auto" | "mp4" | "webm")}
+                  disabled={isExportingVideo}
+                  className="w-full bg-[#0D0E11] border border-white/[0.08] rounded-md px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none"
+                  aria-label="Formato de exportação"
+                >
+                  <option value="auto">MP4 (Recomendado)</option>
+                  <option value="webm">WebM (VP9 / Opus)</option>
+                </select>
+              </label>
             </div>
 
             {isExportingVideo && (
@@ -259,7 +299,7 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-zinc-400 font-mono-tabular">
-                  <span>Renderizando quadros e animações...</span>
+                  <span className="truncate pr-2">{videoStatus}</span>
                   <span>{videoProgress}%</span>
                 </div>
               </div>

@@ -63,12 +63,16 @@ export interface CaptionStyle {
 
 export interface VideoClip {
   id: string;
-  sourceStart: number; // seconds inside original media
-  sourceEnd: number;   // seconds inside original media
+  sourceStart: number; // seconds inside clip's media
+  sourceEnd: number;   // seconds inside clip's media
   label: string;
   deleted: boolean;
   transitionIn: TransitionType;
   transitionDuration: number; // seconds (0.2 - 1.2)
+  mediaUrl?: string; // optional override URL for appended videos
+  mediaKind?: "video" | "audio";
+  mediaDuration?: number;
+  waveform?: number[];
 }
 
 export type CoverBgMode = "image" | "color" | "gradient";
@@ -140,6 +144,26 @@ export interface MediaSource {
   sizeBytes?: number;
 }
 
+export interface VolumeKeyframe {
+  id: string;
+  time: number; // timeline seconds (0..totalDuration)
+  volume: number; // 0..1 (0%..100%)
+}
+
+export interface AudioVolumeEnvelope {
+  volume: number; // base/fallback volume (0..1)
+  muted: boolean;
+  keyframes: VolumeKeyframe[];
+}
+
+export interface SoundtrackConfig extends AudioVolumeEnvelope {
+  name: string;
+  url: string | null; // blob URL for uploaded audio file
+  mimeType: string;
+  duration: number;
+  waveform: number[];
+}
+
 export interface ProjectState {
   title: string;
   aspectRatio: AspectRatio;
@@ -149,6 +173,9 @@ export interface ProjectState {
   style: CaptionStyle;
   cover: CoverConfig;
   outro: OutroConfig;
+  mainAudio?: AudioVolumeEnvelope;
+  soundtrack?: SoundtrackConfig;
+  sfx?: SoundtrackConfig;
   waveform: number[];
 }
 

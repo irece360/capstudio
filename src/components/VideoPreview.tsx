@@ -16,6 +16,7 @@ import type { AspectRatio, CaptionCue, ProjectState, TimelineSegmentMap } from "
 import { ASPECT_RATIOS, DEMO_SPEAKER_IMAGE } from "../constants/presets";
 import { applyTextCase, buildWordsForCue, formatTimeShort, getContrastTextColor } from "../utils/time";
 import { getCoverTextureStyle } from "../utils/coverTextures";
+import { getEnvelopeVolumeAtTime, getSoundtrackVolumeAtTime } from "../utils/soundtrack";
 
 export interface VideoPreviewHandle {
   captureFrame: () => Promise<string | null>;
@@ -81,6 +82,8 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
   const videoRef = useRef<HTMLVideoElement>(null);
   const outroVideoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const soundtrackAudioRef = useRef<HTMLAudioElement>(null);
+  const sfxAudioRef = useRef<HTMLAudioElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const lastClipIdRef = useRef<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -101,9 +104,9 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
     Boolean(project.outro?.enabled) && outroDuration > 0 && timelineTime >= outroStart;
 
   const activeSegment = useMemo(() => {
-    if (isInCover || isInOutro) return null;
+    if (isInCover || isInOutro || segments.length === 0) return null;
     return (
-      segments.find((s) => timelineTime >= s.timelineStart && timelineTime <= s.timelineEnd) ||
+      segments.find((s) => timelineTime >= s.timelineStart && timelineTime < s.timelineEnd) ||
       segments[segments.length - 1] ||
       null
     );
@@ -112,6 +115,9 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
   const sourceTime = activeSegment
     ? activeSegment.clip.sourceStart + Math.max(0, timelineTime - activeSegment.timelineStart)
     : 0;
+  const activeMediaUrl = activeSegment?.clip.mediaUrl || project.media.url;
+  const activeMediaKind = activeSegment?.clip.mediaKind || project.media.kind;
+  const activeMediaDuration = activeSegment?.clip.mediaDuration || project.media.duration;
 
   // Expose frame capture & safe media wake handle
   useImperativeHandle(
@@ -212,14 +218,17 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
   // Sync play/pause & mute state cleanly WITHOUT thrashing currentTime while playing
   useEffect(() => {
     const el =
-      project.media.kind === "video"
+      activeMediaKind === "video"
         ? videoRef.current
-        : project.media.kind === "audio"
+        : activeMediaKind === "audio"
         ? audioRef.current
         : null;
-    if (!el || !project.media.url) return;
+    if (!el || !activeMediaUrl) return;
 
-    el.muted = muted;
+    const mainMuted = muted || Boolean(project.mainAudio?.muted);
+    el.muted = mainMuted;
+    const liveMainVol = getEnvelopeVolumeAtTime(project.mainAudio, timelineTime, 1);
+    el.volume = Math.max(0, Math.min(1, liveMainVol));
 
     if (isInCover || isInOutro || !activeSegment) {
       if (!el.paused) el.pause();
@@ -239,13 +248,20 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
 
     if (shouldSeek) {
       try {
-        el.currentTime = Math.max(0, Math.min(el.duration || project.media.duration, sourceTime));
+        el.currentTime = Math.max(0, Math.min(el.duration || activeMediaDuration, sourceTime));
       } catch {
         // ignore seek before ready
       }
     }
 
     if (isPlaying) {
+      if (el.ended) {
+        try {
+          el.currentTime = Math.max(0, Math.min(el.duration || activeMediaDuration, sourceTime));
+        } catch {
+          // ignore
+        }
+      }
       if (el.paused) {
         const playPromise = el.play();
         if (playPromise && typeof playPromise.catch === "function") {
@@ -256,13 +272,15 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
       el.pause();
     }
   }, [
-    project.media.kind,
-    project.media.url,
-    project.media.duration,
+    activeMediaKind,
+    activeMediaUrl,
+    activeMediaDuration,
+    project.mainAudio,
     isInCover,
     isInOutro,
     activeSegment,
     sourceTime,
+    timelineTime,
     isPlaying,
     muted,
   ]);
@@ -298,32 +316,144 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
     }
   }, [isInOutro, project.outro?.mode, project.outro?.videoUrl, timelineTime, outroStart, outroDuration, isPlaying, muted]);
 
-  // Keep timeline clock locked to the actual hardware <video> element during playback so it never drifts or stalls
+  // Sync background soundtrack track & live keyframe volume envelope
+  useEffect(() => {
+    const el = soundtrackAudioRef.current;
+    const track = project.soundtrack;
+    if (!el || !track?.url) return;
+
+    const effectiveMuted = muted || track.muted;
+    el.muted = effectiveMuted;
+    const liveVol = getSoundtrackVolumeAtTime(track, timelineTime);
+    el.volume = Math.max(0, Math.min(1, liveVol));
+
+    const maxDur = el.duration && Number.isFinite(el.duration) ? el.duration : track.duration || 0;
+    const beyondEnd = maxDur > 0 && timelineTime >= maxDur - 0.05;
+
+    if (beyondEnd) {
+      if (!el.paused) el.pause();
+      return;
+    }
+
+    const drift = Math.abs(el.currentTime - timelineTime);
+    if (!el.seeking && el.readyState >= 1 && (isPlaying ? drift > 0.35 : drift > 0.06)) {
+      try {
+        el.currentTime = Math.max(0, Math.min(maxDur || timelineTime, timelineTime));
+      } catch {
+        // ignore seek before ready
+      }
+    }
+
+    if (isPlaying && !effectiveMuted) {
+      if (el.paused) {
+        const p = el.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+    } else if (!el.paused) {
+      el.pause();
+    }
+  }, [project.soundtrack, timelineTime, isPlaying, muted]);
+
+  // Sync SFX effects audio track & live keyframe volume envelope
+  useEffect(() => {
+    const el = sfxAudioRef.current;
+    const track = project.sfx;
+    if (!el || !track?.url) return;
+
+    const effectiveMuted = muted || track.muted;
+    el.muted = effectiveMuted;
+    const liveVol = getEnvelopeVolumeAtTime(track, timelineTime, 0.75);
+    el.volume = Math.max(0, Math.min(1, liveVol));
+
+    const maxDur = el.duration && Number.isFinite(el.duration) ? el.duration : track.duration || 0;
+    const beyondEnd = maxDur > 0 && timelineTime >= maxDur - 0.05;
+
+    if (beyondEnd) {
+      if (!el.paused) el.pause();
+      return;
+    }
+
+    const drift = Math.abs(el.currentTime - timelineTime);
+    if (!el.seeking && el.readyState >= 1 && (isPlaying ? drift > 0.35 : drift > 0.06)) {
+      try {
+        el.currentTime = Math.max(0, Math.min(maxDur || timelineTime, timelineTime));
+      } catch {
+        // ignore seek before ready
+      }
+    }
+
+    if (isPlaying && !effectiveMuted) {
+      if (el.paused) {
+        const p = el.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+    } else if (!el.paused) {
+      el.pause();
+    }
+  }, [project.sfx, timelineTime, isPlaying, muted]);
+
+  // Keep timeline clock locked to the actual hardware <video> element during playback so it never drifts, loops, or stalls across clips
   useEffect(() => {
     if (!isPlaying || isInCover || isInOutro || !activeSegment || !onSyncFromMedia) return;
     const el =
-      project.media.kind === "video"
+      activeMediaKind === "video"
         ? videoRef.current
-        : project.media.kind === "audio"
+        : activeMediaKind === "audio"
         ? audioRef.current
         : null;
-    if (!el || !project.media.url) return;
+    if (!el || !activeMediaUrl) return;
+
+    const advancePastSegment = () => {
+      const hasOutro = Boolean(project.outro?.enabled) && outroDuration > 0;
+      const isLastSegment =
+        segments.length > 0 && segments[segments.length - 1].clip.id === activeSegment.clip.id;
+      if (isLastSegment && !hasOutro) {
+        onSyncFromMedia(activeSegment.timelineEnd);
+      } else {
+        onSyncFromMedia(activeSegment.timelineEnd + 0.04);
+      }
+    };
 
     let rafId = 0;
-    const syncLoop = () => {
-      if (!el.paused && !el.seeking && el.readyState >= 2) {
-        const mediaT = el.currentTime;
-        const isLastSegment =
-          segments.length > 0 && segments[segments.length - 1].clip.id === activeSegment.clip.id;
+    let lastTime = performance.now();
+    let advanced = false;
 
-        if (mediaT >= activeSegment.clip.sourceEnd - 0.02) {
-          const hasOutro = Boolean(project.outro?.enabled) && outroDuration > 0;
-          onSyncFromMedia(
-            isLastSegment && !hasOutro ? activeSegment.timelineEnd : activeSegment.timelineEnd + 0.03
-          );
-        } else if (mediaT >= activeSegment.clip.sourceStart - 0.05) {
-          const tlT = activeSegment.timelineStart + (mediaT - activeSegment.clip.sourceStart);
-          onSyncFromMedia(Math.max(activeSegment.timelineStart, tlT));
+    const syncLoop = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const currentEl =
+        activeMediaKind === "video"
+          ? videoRef.current
+          : activeMediaKind === "audio"
+          ? audioRef.current
+          : null;
+
+      if (currentEl && currentEl === el) {
+        if (el.ended && !advanced) {
+          advanced = true;
+          advancePastSegment();
+          return;
+        }
+        if (!el.paused && !el.seeking && el.readyState >= 2) {
+          const mediaT = el.currentTime;
+          if (mediaT >= activeSegment.clip.sourceEnd - 0.03 && !advanced) {
+            advanced = true;
+            advancePastSegment();
+            return;
+          }
+          if (mediaT >= activeSegment.clip.sourceStart - 0.05) {
+            const tlT = activeSegment.timelineStart + (mediaT - activeSegment.clip.sourceStart);
+            onSyncFromMedia(
+              Math.max(activeSegment.timelineStart, Math.min(activeSegment.timelineEnd, tlT))
+            );
+          }
+        } else if (el.readyState < 2 && dt > 0 && !advanced) {
+          // While a newly switched clip buffers, ensure playback resumes as soon as it can
+          const playPromise = el.paused ? el.play() : null;
+          if (playPromise && typeof playPromise.catch === "function") {
+            playPromise.catch(() => {});
+          }
         }
       }
       rafId = requestAnimationFrame(syncLoop);
@@ -336,8 +466,8 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
     isInOutro,
     activeSegment,
     segments,
-    project.media.kind,
-    project.media.url,
+    activeMediaKind,
+    activeMediaUrl,
     project.outro?.enabled,
     outroDuration,
     onSyncFromMedia,
@@ -712,6 +842,24 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
 
   return (
     <div ref={stageRef} className="flex flex-col h-full bg-[#090A0D] min-h-0">
+      {project.soundtrack?.url && (
+        <audio
+          ref={soundtrackAudioRef}
+          key={project.soundtrack.url}
+          src={project.soundtrack.url}
+          preload="auto"
+          className="hidden"
+        />
+      )}
+      {project.sfx?.url && (
+        <audio
+          ref={sfxAudioRef}
+          key={project.sfx.url}
+          src={project.sfx.url}
+          preload="auto"
+          className="hidden"
+        />
+      )}
       {/* Main Canvas Area */}
       <div
         ref={canvasAreaRef}
@@ -784,20 +932,68 @@ export const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(fu
                   Importar vídeo
                 </button>
               </div>
-            ) : project.media.kind === "video" && project.media.url ? (
+            ) : activeMediaKind === "video" && activeMediaUrl ? (
               <video
                 ref={videoRef}
-                key={project.media.url}
-                src={project.media.url}
+                key={activeMediaUrl}
+                src={activeMediaUrl}
                 preload="auto"
+                autoPlay={isPlaying}
                 className="w-full h-full object-cover"
                 playsInline
-                muted={muted}
+                muted={muted || Boolean(project.mainAudio?.muted)}
+                onLoadedData={(e) => {
+                  const vid = e.currentTarget;
+                  if (activeSegment && Math.abs(vid.currentTime - sourceTime) > 0.15) {
+                    try {
+                      vid.currentTime = Math.max(
+                        0,
+                        Math.min(vid.duration || activeMediaDuration, sourceTime)
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  if (isPlaying && vid.paused) {
+                    vid.play().catch(() => {});
+                  }
+                }}
+                onEnded={() => {
+                  if (!isPlaying || !activeSegment || !onSyncFromMedia) return;
+                  const hasOutro = Boolean(project.outro?.enabled) && outroDuration > 0;
+                  const isLast =
+                    segments.length > 0 &&
+                    segments[segments.length - 1].clip.id === activeSegment.clip.id;
+                  onSyncFromMedia(
+                    isLast && !hasOutro
+                      ? activeSegment.timelineEnd
+                      : activeSegment.timelineEnd + 0.04
+                  );
+                }}
               />
             ) : (
               <>
-                {project.media.kind === "audio" && project.media.url && (
-                  <audio ref={audioRef} key={project.media.url} src={project.media.url} preload="auto" muted={muted} />
+                {activeMediaKind === "audio" && activeMediaUrl && (
+                  <audio
+                    ref={audioRef}
+                    key={activeMediaUrl}
+                    src={activeMediaUrl}
+                    preload="auto"
+                    autoPlay={isPlaying}
+                    muted={muted || Boolean(project.mainAudio?.muted)}
+                    onEnded={() => {
+                      if (!isPlaying || !activeSegment || !onSyncFromMedia) return;
+                      const hasOutro = Boolean(project.outro?.enabled) && outroDuration > 0;
+                      const isLast =
+                        segments.length > 0 &&
+                        segments[segments.length - 1].clip.id === activeSegment.clip.id;
+                      onSyncFromMedia(
+                        isLast && !hasOutro
+                          ? activeSegment.timelineEnd
+                          : activeSegment.timelineEnd + 0.04
+                      );
+                    }}
+                  />
                 )}
                 <img
                   src={DEMO_SPEAKER_IMAGE}

@@ -134,6 +134,22 @@ export function exportJSONProject(project: ProjectState): string {
       ...project.cover,
       imageUrl: safeCoverUrl,
     },
+    ...(project.soundtrack
+      ? {
+          soundtrack: {
+            ...project.soundtrack,
+            url: null,
+          },
+        }
+      : {}),
+    ...(project.sfx
+      ? {
+          sfx: {
+            ...project.sfx,
+            url: null,
+          },
+        }
+      : {}),
   };
   return JSON.stringify(safeProject, null, 2);
 }
@@ -151,7 +167,7 @@ export function downloadBlob(filename: string, blob: Blob) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
 // ---------- IMPORTERS ----------

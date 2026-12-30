@@ -9,6 +9,11 @@ import type {
   TransitionType,
 } from "../types";
 import { buildWordsForCue } from "../utils/time";
+import {
+  createDefaultMainAudio,
+  createDefaultSfx,
+  createDefaultSoundtrack,
+} from "../utils/soundtrack";
 import demoSpeakerImg from "../assets/images/studio_demo_speaker_1798630029641.jpg";
 import demoCoverImg from "../assets/images/studio_cover_cinema_1798630029283.jpg";
 
@@ -664,7 +669,7 @@ export function createDefaultOutro(): OutroConfig {
 
 export function createInitialProject(): ProjectState {
   return {
-    title: "Episódio 01 — Narrativa Visual",
+    title: "",
     aspectRatio: "16:9",
     media: {
       name: "exemplo-estudio.mp4 (Demonstração)",
@@ -766,6 +771,9 @@ export function createInitialProject(): ProjectState {
       transition: "fade",
     },
     outro: createDefaultOutro(),
+    mainAudio: createDefaultMainAudio(),
+    soundtrack: createDefaultSoundtrack(),
+    sfx: createDefaultSfx(),
     waveform: generateDemoWaveform(160),
   };
 }
