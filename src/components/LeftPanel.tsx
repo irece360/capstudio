@@ -14,6 +14,8 @@ import {
   Loader2,
   Wand2,
   Camera,
+  Crosshair,
+  RotateCcw,
 } from "lucide-react";
 import type {
   CaptionCue,
@@ -39,7 +41,7 @@ import {
   FONT_OPTIONS,
 } from "../constants/presets";
 import { getCoverTextureStyle } from "../utils/coverTextures";
-import { formatTimeShort, getContrastTextColor } from "../utils/time";
+import { buildWordsForCue, formatTimeShort, getContrastTextColor } from "../utils/time";
 import { FontPicker } from "./FontPicker";
 import { OutroEditor } from "./OutroEditor";
 
@@ -61,6 +63,8 @@ interface LeftPanelProps {
   onSeekToSourceTime: (srcT: number) => void;
   onUpdateCueText: (id: string, text: string) => void;
   onUpdateCueTiming: (id: string, start: number, end: number) => void;
+  onUpdateWordTiming?: (cueId: string, wordIndex: number, newStart: number, newEnd?: number) => void;
+  onResetCueWords?: (cueId: string) => void;
   onDeleteCue: (id: string) => void;
   onClearAllCues: () => void;
   onMergeCueWithNext: (id: string) => void;
@@ -115,6 +119,8 @@ export function LeftPanel({
   onSeekToSourceTime,
   onUpdateCueText,
   onUpdateCueTiming,
+  onUpdateWordTiming,
+  onResetCueWords,
   onDeleteCue,
   onClearAllCues,
   onMergeCueWithNext,
@@ -144,7 +150,12 @@ export function LeftPanel({
   onPreviewOutroFont,
 }: LeftPanelProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedWordIdx, setSelectedWordIdx] = useState<number>(0);
   const [aiLang, setAiLang] = useState("auto");
+
+  useEffect(() => {
+    setSelectedWordIdx(0);
+  }, [selectedCueId]);
   const [maxWords, setMaxWords] = useState(6);
   const [translateTarget, setTranslateTarget] = useState("Inglês");
   const [isDraggingOver, setIsDraggingOver] = useState(false);
@@ -507,6 +518,122 @@ export function LeftPanel({
                         onChange={(e) => onUpdateCueText(cue.id, e.target.value)}
                         className="w-full bg-transparent text-sm text-zinc-100 leading-snug resize-none focus:outline-none focus:bg-[#0D0E11] focus:px-2 focus:py-1 rounded border border-transparent focus:border-amber-400/50 transition-all"
                       />
+
+                      {isSelected && onUpdateWordTiming && (() => {
+                        const wordList =
+                          cue.words && cue.words.length > 0
+                            ? cue.words
+                            : buildWordsForCue(cue.text, cue.start, cue.end);
+                        if (wordList.length <= 1) return null;
+                        const activeWordIdx = Math.min(selectedWordIdx, wordList.length - 1);
+                        const activeWord = wordList[activeWordIdx];
+                        return (
+                          <div
+                            className="mt-2 pt-2 border-t border-white/[0.06] space-y-1.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-medium text-zinc-400">
+                                Sincronia por palavra
+                              </span>
+                              {onResetCueWords && (
+                                <button
+                                  type="button"
+                                  onClick={() => onResetCueWords(cue.id)}
+                                  className="inline-flex items-center gap-1 text-[10px] text-zinc-500 hover:text-zinc-200 transition-colors"
+                                  title="Redistribuir automaticamente os tempos das palavras"
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  Auto
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {wordList.map((w, wIdx) => {
+                                const isLast = wIdx === wordList.length - 1;
+                                const isSpokenNow =
+                                  sourceTime >= w.start &&
+                                  (isLast ? sourceTime <= w.end : sourceTime < w.end);
+                                const isChosen = wIdx === activeWordIdx;
+                                return (
+                                  <button
+                                    key={`${cue.id}-w-${wIdx}`}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedWordIdx(wIdx);
+                                      onSeekToSourceTime(w.start);
+                                    }}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] border transition-colors ${
+                                      isSpokenNow
+                                        ? "bg-amber-500/25 border-amber-400 text-amber-200 font-semibold"
+                                        : isChosen
+                                        ? "bg-indigo-500/25 border-indigo-400/70 text-indigo-100 font-medium"
+                                        : "bg-[#0D0E11] border-white/[0.08] text-zinc-300 hover:border-white/25"
+                                    }`}
+                                    title={`${w.word}: ${w.start.toFixed(2)}s → ${w.end.toFixed(2)}s`}
+                                  >
+                                    {w.word}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {activeWord && (
+                              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                <span className="text-[10px] text-zinc-400 max-w-[78px] truncate font-medium">
+                                  {activeWord.word}:
+                                </span>
+                                <input
+                                  type="number"
+                                  step="0.05"
+                                  min={cue.start}
+                                  max={cue.end}
+                                  value={Number(activeWord.start.toFixed(2))}
+                                  onChange={(e) =>
+                                    onUpdateWordTiming(
+                                      cue.id,
+                                      activeWordIdx,
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  className="w-14 bg-[#0D0E11] border border-white/[0.08] rounded px-1 py-0.5 font-mono-tabular text-[10px] text-zinc-200 focus:outline-none focus:border-amber-400/60"
+                                  aria-label={`Início da palavra ${activeWord.word}`}
+                                />
+                                <span className="text-[10px] text-zinc-600">→</span>
+                                <input
+                                  type="number"
+                                  step="0.05"
+                                  min={cue.start}
+                                  max={cue.end}
+                                  value={Number(activeWord.end.toFixed(2))}
+                                  onChange={(e) =>
+                                    onUpdateWordTiming(
+                                      cue.id,
+                                      activeWordIdx,
+                                      activeWord.start,
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  className="w-14 bg-[#0D0E11] border border-white/[0.08] rounded px-1 py-0.5 font-mono-tabular text-[10px] text-zinc-200 focus:outline-none focus:border-amber-400/60"
+                                  aria-label={`Fim da palavra ${activeWord.word}`}
+                                />
+                                {activeWordIdx > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateWordTiming(cue.id, activeWordIdx, sourceTime)
+                                    }
+                                    className="ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 text-[10px] font-medium transition-colors"
+                                    title="Ajustar o início desta palavra para a posição atual da agulha"
+                                  >
+                                    <Crosshair className="w-2.5 h-2.5" />
+                                    Marcar aqui
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

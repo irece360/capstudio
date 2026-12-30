@@ -1,4 +1,7 @@
-const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
+const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL || "")
+  .trim()
+  .replace(/\/+$/, "")
+  .replace(/\/api$/i, "");
 
 export function apiUrl(path: string): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
@@ -10,11 +13,25 @@ export async function postJson<T>(
   body: unknown,
   fallbackError: string
 ): Promise<T> {
-  const resp = await fetch(apiUrl(path), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const targetUrl = apiUrl(path);
+  let resp: Response;
+
+  try {
+    resp = await fetch(targetUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    if (!RAW_API_BASE) {
+      throw new Error(
+        "Não foi possível conectar ao servidor de IA local. Verifique se o backend está rodando."
+      );
+    }
+    throw new Error(
+      `Não foi possível conectar ao servidor de IA (${RAW_API_BASE}). Ele pode estar iniciando (aguarde 30–60s) ou com CORS bloqueado.`
+    );
+  }
 
   const contentType = resp.headers.get("content-type") || "";
   const rawText = await resp.text();
@@ -37,8 +54,13 @@ export async function postJson<T>(
     }
 
     if (resp.status === 404 || resp.status === 405 || !contentType.includes("application/json")) {
+      if (!RAW_API_BASE) {
+        throw new Error(
+          "VITE_API_BASE_URL não está incluída neste build do site. Crie o secret VITE_API_BASE_URL no GitHub com a URL do servidor (ex.: https://sua-api.onrender.com) e rode novamente o workflow em Actions."
+        );
+      }
       throw new Error(
-        "Servidor de IA indisponível neste endereço. Configure a variável VITE_API_BASE_URL apontando para seu backend Node.js (veja DEPLOY.md ou as instruções do repositório)."
+        `O endereço configurado (${targetUrl}) não respondeu como API do CapStudio (HTTP ${resp.status}). Teste abrir ${RAW_API_BASE}/api/health no navegador.`
       );
     }
 
@@ -47,7 +69,7 @@ export async function postJson<T>(
 
   if (!data) {
     throw new Error(
-      "Resposta inesperada do servidor de IA. Verifique se VITE_API_BASE_URL aponta corretamente para a API do CapStudio."
+      `Resposta inesperada de ${RAW_API_BASE || "localhost"}. Teste abrir ${RAW_API_BASE || ""}/api/health no navegador.`
     );
   }
 

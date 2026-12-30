@@ -69,11 +69,30 @@ export function parseTimecode(raw: string): number {
   return parts[0] || 0;
 }
 
+function estimateWordWeight(word: string): number {
+  const clean = word.replace(/[.,!?;:"'()—–-]/g, "");
+  if (!clean) return 1;
+  // Count vowel groups (better syllable proxy for Portuguese/English than raw char count)
+  const vowelGroups = clean
+    .toLocaleLowerCase("pt-BR")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .match(/[aeiouy]+/g);
+  const syllables = vowelGroups ? vowelGroups.length : 1;
+  const baseWeight = syllables * 1.15 + clean.length * 0.28;
+  // Natural speaking pause after punctuation
+  let pauseWeight = 0;
+  if (/[.!?…]$/.test(word)) pauseWeight = 1.6;
+  else if (/[,;:—–]$/.test(word)) pauseWeight = 0.85;
+  return Math.max(0.8, baseWeight + pauseWeight);
+}
+
 export function buildWordsForCue(text: string, start: number, end: number) {
   const tokens = text.trim().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return [];
-  const duration = Math.max(0.2, end - start);
-  const weights = tokens.map((w) => Math.max(1, w.replace(/[.,!?;:"'()]/g, "").length));
+  const safeEnd = Math.max(start + 0.08, end);
+  const duration = Math.max(0.08, safeEnd - start);
+  const weights = tokens.map(estimateWordWeight);
   const total = weights.reduce((acc, w) => acc + w, 0);
   let cursor = start;
   return tokens.map((word, idx) => {
@@ -81,10 +100,58 @@ export function buildWordsForCue(text: string, start: number, end: number) {
     const wStart = Number(cursor.toFixed(3));
     const wEnd =
       idx === tokens.length - 1
-        ? Number(end.toFixed(3))
-        : Number(Math.min(end, cursor + seg).toFixed(3));
+        ? Number(safeEnd.toFixed(3))
+        : Number(Math.min(safeEnd, cursor + seg).toFixed(3));
     cursor += seg;
     return { word, start: wStart, end: Math.max(wStart + 0.04, wEnd) };
+  });
+}
+
+export function remapWordsToCueTiming(
+  existingWords: Array<{ word: string; start: number; end: number }> | undefined,
+  text: string,
+  prevStart: number,
+  prevEnd: number,
+  newStart: number,
+  newEnd: number
+): Array<{ word: string; start: number; end: number }> {
+  const tokens = text.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  if (
+    !existingWords ||
+    existingWords.length !== tokens.length ||
+    existingWords.some((w, i) => w.word !== tokens[i])
+  ) {
+    return buildWordsForCue(text, newStart, newEnd);
+  }
+
+  const oldDur = prevEnd - prevStart;
+  const newDur = newEnd - newStart;
+  if (oldDur <= 0.05 || newDur <= 0.05) {
+    return buildWordsForCue(text, newStart, newEnd);
+  }
+
+  // Pure move: preserve exact per-word offsets
+  if (Math.abs(newDur - oldDur) < 0.015) {
+    const shift = newStart - prevStart;
+    return existingWords.map((w, idx) => ({
+      word: w.word,
+      start: Number((w.start + shift).toFixed(3)),
+      end: idx === existingWords.length - 1 ? Number(newEnd.toFixed(3)) : Number((w.end + shift).toFixed(3)),
+    }));
+  }
+
+  // Resize / rolling joint drag: proportionally rescale existing word rhythm
+  const ratio = newDur / oldDur;
+  return existingWords.map((w, idx) => {
+    const s = newStart + (w.start - prevStart) * ratio;
+    const e =
+      idx === existingWords.length - 1
+        ? newEnd
+        : newStart + (w.end - prevStart) * ratio;
+    const safeS = Number(clamp(s, newStart, newEnd - 0.03).toFixed(3));
+    const safeE = Number(clamp(e, safeS + 0.03, newEnd).toFixed(3));
+    return { word: w.word, start: safeS, end: safeE };
   });
 }
 

@@ -82,25 +82,42 @@ function extractApiErrorMessage(err: unknown): { status: number; message: string
   return { status: status >= 400 && status < 600 ? status : 500, message: raw };
 }
 
+function estimateWordWeightServer(word: string): number {
+  const clean = word.replace(/[.,!?;:"'()—–-]/g, "");
+  if (!clean) return 1;
+  const vowelGroups = clean
+    .toLocaleLowerCase("pt-BR")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .match(/[aeiouy]+/g);
+  const syllables = vowelGroups ? vowelGroups.length : 1;
+  const baseWeight = syllables * 1.15 + clean.length * 0.28;
+  let pauseWeight = 0;
+  if (/[.!?…]$/.test(word)) pauseWeight = 1.6;
+  else if (/[,;:—–]$/.test(word)) pauseWeight = 0.85;
+  return Math.max(0.8, baseWeight + pauseWeight);
+}
+
 function buildProportionalWords(text: string, start: number, end: number) {
   const tokens = text
     .trim()
     .split(/\s+/)
     .filter(Boolean);
   if (tokens.length === 0) return [];
-  const duration = Math.max(0.25, end - start);
-  const weights = tokens.map((w) => Math.max(1, w.replace(/[.,!?;:]/g, "").length));
+  const safeEnd = Math.max(start + 0.08, end);
+  const duration = Math.max(0.08, safeEnd - start);
+  const weights = tokens.map(estimateWordWeightServer);
   const totalWeight = weights.reduce((a, b) => a + b, 0);
   let cursor = start;
   return tokens.map((word, idx) => {
     const share = (weights[idx] / totalWeight) * duration;
-    const wStart = Number(cursor.toFixed(2));
+    const wStart = Number(cursor.toFixed(3));
     const wEnd =
       idx === tokens.length - 1
-        ? Number(end.toFixed(2))
-        : Number(Math.min(end, cursor + share).toFixed(2));
+        ? Number(safeEnd.toFixed(3))
+        : Number(Math.min(safeEnd, cursor + share).toFixed(3));
     cursor += share;
-    return { word, start: wStart, end: Math.max(wStart + 0.05, wEnd) };
+    return { word, start: wStart, end: Math.max(wStart + 0.04, wEnd) };
   });
 }
 
@@ -134,7 +151,7 @@ app.post("/api/transcribe", async (req, res) => {
         ? "Transcreva fielmente no idioma original falado, mantendo pontuação natural."
         : `Transcreva fielmente no idioma ${language}, mantendo pontuação natural.`;
 
-    // Step 1: High-accuracy audio transcription via gemini-3.5-transcribe
+    // Step 1: High-accuracy audio transcription WITH spoken phrase timestamps via gemini-3.5-transcribe
     const transcribeRes = await audioAi.interactions.create({
       model: "gemini-3.5-transcribe",
       input: [
@@ -145,37 +162,41 @@ app.post("/api/transcribe", async (req, res) => {
         },
         {
           type: "text",
-          text: `${languageInstruction} Retorne apenas o texto falado transcrito, sem comentários extras.`,
+          text: `${languageInstruction} Sempre que possível, separe cada frase ou pausa de fala em uma linha iniciando com os tempos exatos em segundos no formato [0.00 - 2.35] texto falado. Preserve fielmente o início e fim real da fala (incluindo silêncios). Não adicione comentários extras.`,
         },
       ],
       store: false,
     });
 
-    const transcriptText = (transcribeRes.output_text || "").trim();
-    if (!transcriptText) {
+    const rawTranscriptText = (transcribeRes.output_text || "").trim();
+    if (!rawTranscriptText) {
       return res.status(422).json({
         error: "Não foi possível detectar fala clara neste áudio.",
       });
     }
 
-    // Step 2: Segment the transcript into well-paced caption cues with gemini-helium
+    // Clean plain text version (for display/context) while keeping raw timestamped anchors for Step 2
+    const transcriptText = rawTranscriptText
+      .replace(/^\s*\[\s*\d+(?:[.,:]\d+)*\s*[-–—]\s*\d+(?:[.,:]\d+)*\s*\]\s*/gm, "")
+      .replace(/\s+/g, " ")
+      .trim() || rawTranscriptText;
+
+    // Step 2: Segment the transcript into well-paced caption cues aligned to the real audio timestamps
     const segmentRes = await ai.interactions.create({
       model: "gemini-helium",
-      input: `Divida esta transcrição em legendas curtas e legíveis para vídeo com duração total de ${safeDuration.toFixed(
+      input: `Divida esta transcrição com marcações de tempo reais em legendas curtas e sincronizadas para vídeo com duração total de ${safeDuration.toFixed(
         2
       )} segundos.
 Regras:
-- Máximo aproximado de ${safeMaxWords} palavras por legenda.
-- Respeite pausas naturais de pontuação.
-- Distribua os tempos start e end de forma contínua e proporcional entre 0 e ${safeDuration.toFixed(
-        2
-      )} segundos, sem sobreposição.
-- Cada legenda deve ter start < end.
-- Preserve exatamente o texto falado (sem inventar frases).
+- Máximo de ${safeMaxWords} palavras por legenda.
+- Use rigorosamente os intervalos [início - fim] detectados no áudio para posicionar cada legenda exatamente no momento falado (respeitando pausas e silêncios reais).
+- Dentro de cada intervalo, divida proporcionalmente pela duração falada de cada sílaba/palavra.
+- Sem sobreposição entre legendas; cada legenda deve ter start < end.
+- Preserve exatamente o texto falado (sem inventar frases e sem incluir colchetes de tempo no campo text).
 
-Transcrição:
+Transcrição marcada pelo áudio:
 """
-${transcriptText}
+${rawTranscriptText}
 """`,
       store: false,
       response_format: {

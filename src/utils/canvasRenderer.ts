@@ -467,10 +467,11 @@ export function renderCaptionOnCanvas(
 
     lineWords.forEach((word) => {
       const wTiming = wordsTiming[runningWordIdx];
+      const isLastWord = runningWordIdx === wordsTiming.length - 1;
       const isActiveWord =
         Boolean(wTiming) &&
-        sourceTime >= wTiming.start - 0.04 &&
-        sourceTime <= wTiming.end + 0.04;
+        sourceTime >= wTiming.start &&
+        (isLastWord ? sourceTime <= wTiming.end : sourceTime < wTiming.end);
       const isWordBg = style.preset === "word-bg";
       const isActive =
         isActiveWord &&

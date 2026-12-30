@@ -55,6 +55,9 @@ interface TimelineProps {
   onSplitCueAtPlayhead: () => void;
   onClearAllCues: () => void;
   onMoveOrResizeCue: (id: string, newStart: number, newEnd: number) => void;
+  onMoveCueJoint: (leftId: string, rightId: string, newBoundary: number) => void;
+  onUpdateCueText: (id: string, text: string) => void;
+  onDeleteCue: (id: string) => void;
   onResizeCover: (newDuration: number) => void;
   onUpdateCoverTransition: (transition: CoverTransition) => void;
   onToggleCoverEnabled: (enabled: boolean) => void;
@@ -97,6 +100,9 @@ export function Timeline({
   onSplitCueAtPlayhead,
   onClearAllCues,
   onMoveOrResizeCue,
+  onMoveCueJoint,
+  onUpdateCueText,
+  onDeleteCue,
   onResizeCover,
   onUpdateCoverTransition,
   onToggleCoverEnabled,
@@ -120,20 +126,35 @@ export function Timeline({
   const [openCoverTrans, setOpenCoverTrans] = useState(false);
   const [openOutroMenu, setOpenOutroMenu] = useState(false);
   const [openOutroTrans, setOpenOutroTrans] = useState(false);
+  const [editingCueId, setEditingCueId] = useState<string | null>(null);
+  const editCueTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!editingCueId) return;
+    const el = editCueTextareaRef.current;
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }, [editingCueId]);
   const [dragState, setDragState] = useState<{
     kind:
       | "playhead"
       | "cue-move"
       | "cue-left"
       | "cue-right"
+      | "cue-joint"
       | "cover-end"
       | "outro-end"
       | "audio-height";
     cueId?: string;
+    nextCueId?: string;
     startX: number;
     startY?: number;
     origStart: number;
     origEnd: number;
+    origNextStart?: number;
+    origNextEnd?: number;
   } | null>(null);
 
   const hasDeletedClips = project.clips.some((c) => c.deleted);
@@ -146,6 +167,21 @@ export function Timeline({
       }
     }
     return coverDuration + srcT;
+  };
+
+  const timelineToSourceTime = (tlT: number): number | null => {
+    if (segments.length === 0) return null;
+    if (tlT <= coverDuration) return 0;
+    for (const seg of segments) {
+      if (tlT >= seg.timelineStart && tlT <= seg.timelineEnd) {
+        return Number((seg.clip.sourceStart + (tlT - seg.timelineStart)).toFixed(2));
+      }
+    }
+    const lastSeg = segments[segments.length - 1];
+    if (tlT >= lastSeg.timelineEnd) {
+      return Number(lastSeg.clip.sourceEnd.toFixed(2));
+    }
+    return null;
   };
 
   const rulerTicks = useMemo(() => {
@@ -237,6 +273,33 @@ export function Timeline({
     }
 
     if (dragState.cueId) {
+      const snapSec = Math.max(0.08, 12 / pxPerSec);
+      const playheadSrc = timelineToSourceTime(timelineTime);
+      let nextSnapGuide: number | null = null;
+
+      // Rolling edit: drag shared seam between two touching caption cues together
+      if (dragState.kind === "cue-joint" && dragState.nextCueId) {
+        const minJoint = Number((dragState.origStart + 0.3).toFixed(2));
+        const maxJoint = Number(((dragState.origNextEnd ?? dragState.origEnd + 0.3) - 0.3).toFixed(2));
+        if (maxJoint < minJoint) {
+          setSnapGuideTime(null);
+          return;
+        }
+        let nextBoundary = clamp(dragState.origEnd + deltaT, minJoint, maxJoint);
+        if (
+          playheadSrc !== null &&
+          playheadSrc >= minJoint &&
+          playheadSrc <= maxJoint &&
+          Math.abs(playheadSrc - nextBoundary) <= snapSec
+        ) {
+          nextBoundary = playheadSrc;
+          nextSnapGuide = timelineTime;
+        }
+        setSnapGuideTime(nextSnapGuide);
+        onMoveCueJoint(dragState.cueId, dragState.nextCueId, Number(nextBoundary.toFixed(2)));
+        return;
+      }
+
       const duration = project.media.duration;
       const others = project.cues.filter((c) => c.id !== dragState.cueId);
       const prevCue = others
@@ -248,8 +311,6 @@ export function Timeline({
 
       const minBound = prevCue ? Number(prevCue.end.toFixed(2)) : 0;
       const maxBound = nextCue ? Number(nextCue.start.toFixed(2)) : Number(duration.toFixed(2));
-      const snapSec = Math.max(0.08, 10 / pxPerSec);
-      let nextSnapGuide: number | null = null;
 
       if (dragState.kind === "cue-move") {
         const len = Number((dragState.origEnd - dragState.origStart).toFixed(2));
@@ -261,17 +322,50 @@ export function Timeline({
         let nextStart = clamp(dragState.origStart + deltaT, minBound, maxStart);
         let nextEnd = nextStart + len;
 
-        const distPrev = nextStart - minBound;
-        const distNext = maxStart - nextStart;
+        // Collect all magnetic snap targets (adjacent cues AND playhead at any position)
+        const candidates: Array<{ dist: number; start: number; guide: number }> = [];
+        if (prevCue) {
+          candidates.push({
+            dist: Math.abs(nextStart - minBound),
+            start: minBound,
+            guide: sourceToTimelineTime(minBound),
+          });
+        }
+        if (nextCue) {
+          candidates.push({
+            dist: Math.abs(maxBound - nextEnd),
+            start: maxStart,
+            guide: sourceToTimelineTime(maxBound),
+          });
+        }
+        if (playheadSrc !== null) {
+          // Snap cue START edge to playhead
+          if (playheadSrc >= minBound && playheadSrc <= maxStart) {
+            candidates.push({
+              dist: Math.abs(nextStart - playheadSrc),
+              start: playheadSrc,
+              guide: timelineTime,
+            });
+          }
+          // Snap cue END edge to playhead
+          const startFromPlayheadEnd = playheadSrc - len;
+          if (startFromPlayheadEnd >= minBound && startFromPlayheadEnd <= maxStart) {
+            candidates.push({
+              dist: Math.abs(nextEnd - playheadSrc),
+              start: startFromPlayheadEnd,
+              guide: timelineTime,
+            });
+          }
+        }
 
-        if (prevCue && distPrev <= snapSec && distPrev <= distNext) {
-          nextStart = minBound;
-          nextEnd = minBound + len;
-          nextSnapGuide = sourceToTimelineTime(minBound);
-        } else if (nextCue && distNext <= snapSec) {
-          nextEnd = maxBound;
-          nextStart = maxBound - len;
-          nextSnapGuide = sourceToTimelineTime(maxBound);
+        const best = candidates
+          .filter((c) => c.dist <= snapSec)
+          .sort((a, b) => a.dist - b.dist)[0];
+
+        if (best) {
+          nextStart = best.start;
+          nextEnd = best.start + len;
+          nextSnapGuide = best.guide;
         }
 
         const safeEnd = Number(clamp(nextEnd, minBound + 0.3, maxBound).toFixed(2));
@@ -279,26 +373,64 @@ export function Timeline({
         setSnapGuideTime(nextSnapGuide);
         onMoveOrResizeCue(dragState.cueId, safeStart, safeEnd);
       } else if (dragState.kind === "cue-left") {
-        if (dragState.origEnd - 0.3 < minBound) {
+        const maxLeft = dragState.origEnd - 0.3;
+        if (maxLeft < minBound) {
           setSnapGuideTime(null);
           return;
         }
-        let nextStart = clamp(dragState.origStart + deltaT, minBound, dragState.origEnd - 0.3);
-        if (prevCue && nextStart - minBound <= snapSec) {
-          nextStart = minBound;
-          nextSnapGuide = sourceToTimelineTime(minBound);
+        let nextStart = clamp(dragState.origStart + deltaT, minBound, maxLeft);
+        const candidates: Array<{ dist: number; val: number; guide: number }> = [];
+        if (prevCue) {
+          candidates.push({
+            dist: Math.abs(nextStart - minBound),
+            val: minBound,
+            guide: sourceToTimelineTime(minBound),
+          });
+        }
+        if (playheadSrc !== null && playheadSrc >= minBound && playheadSrc <= maxLeft) {
+          candidates.push({
+            dist: Math.abs(nextStart - playheadSrc),
+            val: playheadSrc,
+            guide: timelineTime,
+          });
+        }
+        const best = candidates
+          .filter((c) => c.dist <= snapSec)
+          .sort((a, b) => a.dist - b.dist)[0];
+        if (best) {
+          nextStart = best.val;
+          nextSnapGuide = best.guide;
         }
         setSnapGuideTime(nextSnapGuide);
         onMoveOrResizeCue(dragState.cueId, Number(nextStart.toFixed(2)), dragState.origEnd);
       } else if (dragState.kind === "cue-right") {
-        if (maxBound < dragState.origStart + 0.3) {
+        const minRight = dragState.origStart + 0.3;
+        if (maxBound < minRight) {
           setSnapGuideTime(null);
           return;
         }
-        let nextEnd = clamp(dragState.origEnd + deltaT, dragState.origStart + 0.3, maxBound);
-        if (nextCue && maxBound - nextEnd <= snapSec) {
-          nextEnd = maxBound;
-          nextSnapGuide = sourceToTimelineTime(maxBound);
+        let nextEnd = clamp(dragState.origEnd + deltaT, minRight, maxBound);
+        const candidates: Array<{ dist: number; val: number; guide: number }> = [];
+        if (nextCue) {
+          candidates.push({
+            dist: Math.abs(maxBound - nextEnd),
+            val: maxBound,
+            guide: sourceToTimelineTime(maxBound),
+          });
+        }
+        if (playheadSrc !== null && playheadSrc >= minRight && playheadSrc <= maxBound) {
+          candidates.push({
+            dist: Math.abs(nextEnd - playheadSrc),
+            val: playheadSrc,
+            guide: timelineTime,
+          });
+        }
+        const best = candidates
+          .filter((c) => c.dist <= snapSec)
+          .sort((a, b) => a.dist - b.dist)[0];
+        if (best) {
+          nextEnd = best.val;
+          nextSnapGuide = best.guide;
         }
         setSnapGuideTime(nextSnapGuide);
         onMoveOrResizeCue(dragState.cueId, dragState.origStart, Number(nextEnd.toFixed(2)));
@@ -476,6 +608,31 @@ export function Timeline({
     }
   };
 
+  const startCueJointDrag = (
+    e: React.PointerEvent,
+    leftCue: CaptionCue,
+    rightCue: CaptionCue
+  ) => {
+    e.stopPropagation();
+    onSelectCue(leftCue.id);
+    onSelectClip(null);
+    setDragState({
+      kind: "cue-joint",
+      cueId: leftCue.id,
+      nextCueId: rightCue.id,
+      startX: e.clientX,
+      origStart: leftCue.start,
+      origEnd: leftCue.end,
+      origNextStart: rightCue.start,
+      origNextEnd: rightCue.end,
+    });
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
   const startCoverResize = (e: React.PointerEvent) => {
     e.stopPropagation();
     setDragState({
@@ -501,6 +658,10 @@ export function Timeline({
   // Show transition popover for clicked cut junction OR selected non-first clip
   const activeTransitionClip = openTransClipId
     ? project.clips.find((c) => c.id === openTransClipId) || null
+    : null;
+
+  const editingCue = editingCueId
+    ? project.cues.find((c) => c.id === editingCueId) || null
     : null;
 
   const selectedSegmentIdx = selectedClipId
@@ -642,6 +803,100 @@ export function Timeline({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* Floating Caption Text Editor Popover (double-click on timeline caption) */}
+      {editingCue && (
+        <div
+          className="fixed sm:absolute bottom-3 left-3 right-3 sm:left-36 sm:right-auto sm:bottom-[calc(100%+8px)] z-50 sm:w-80 p-3.5 rounded-xl bg-[#171A21] border border-white/[0.12] shadow-2xl space-y-3"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+              <Type className="w-3.5 h-3.5 text-indigo-400" />
+              Editar legenda
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditingCueId(null)}
+              className="text-zinc-500 hover:text-zinc-200 p-0.5"
+              aria-label="Fechar editor rápido de legenda"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <textarea
+            ref={editCueTextareaRef}
+            rows={3}
+            value={editingCue.text}
+            onChange={(e) => onUpdateCueText(editingCue.id, e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setEditingCueId(null);
+              } else if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                setEditingCueId(null);
+              }
+            }}
+            placeholder="Digite o texto da legenda..."
+            className="w-full rounded-lg bg-[#0F1115] border border-white/[0.1] px-2.5 py-2 text-sm text-zinc-100 leading-snug resize-none focus:outline-none focus:border-indigo-400/80"
+          />
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-mono-tabular text-[11px] text-zinc-400">
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                value={editingCue.start}
+                onChange={(e) =>
+                  onMoveOrResizeCue(editingCue.id, Number(e.target.value), editingCue.end)
+                }
+                className="w-14 bg-[#0F1115] border border-white/[0.08] rounded px-1.5 py-1 text-zinc-200 focus:outline-none focus:border-indigo-400/70"
+                aria-label="Início da legenda"
+              />
+              <span className="text-zinc-600">→</span>
+              <input
+                type="number"
+                step="0.1"
+                min="0.2"
+                value={editingCue.end}
+                onChange={(e) =>
+                  onMoveOrResizeCue(editingCue.id, editingCue.start, Number(e.target.value))
+                }
+                className="w-14 bg-[#0F1115] border border-white/[0.08] rounded px-1.5 py-1 text-zinc-200 focus:outline-none focus:border-indigo-400/70"
+                aria-label="Fim da legenda"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteCue(editingCue.id);
+                  setEditingCueId(null);
+                }}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                title="Excluir legenda"
+                aria-label="Excluir legenda"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingCueId(null)}
+                className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold transition-colors"
+              >
+                Concluir
+              </button>
+            </div>
+          </div>
+          <p className="text-[10px] text-zinc-500 leading-none">
+            Enter para concluir · Shift+Enter nova linha · Esc fechar
+          </p>
         </div>
       )}
 
@@ -1233,41 +1488,83 @@ export function Timeline({
               }
             }}
           >
-            {project.cues.map((cue) => {
-              const tlStart = sourceToTimelineTime(cue.start);
-              const tlEnd = sourceToTimelineTime(cue.end);
-              const left = tlStart * pxPerSec;
-              const width = Math.max(26, (tlEnd - tlStart) * pxPerSec);
-              const isSelected = selectedCueId === cue.id;
+            {(() => {
+              const sortedCues = [...project.cues].sort((a, b) => a.start - b.start);
+              return sortedCues.map((cue, idx) => {
+                const prevCue = idx > 0 ? sortedCues[idx - 1] : null;
+                const nextCue = idx < sortedCues.length - 1 ? sortedCues[idx + 1] : null;
+                const touchesPrev = Boolean(prevCue && Math.abs(cue.start - prevCue.end) <= 0.12);
+                const touchesNext = Boolean(nextCue && Math.abs(nextCue.start - cue.end) <= 0.12);
 
-              return (
-                <div
-                  key={cue.id}
-                  onPointerDown={(e) => startCueDrag(e, cue, "cue-move")}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    onDoubleClickCue(cue.id);
-                  }}
-                  className={`group absolute top-1.5 bottom-1.5 rounded-md border px-2 flex items-center text-[11px] font-medium overflow-hidden cursor-grab active:cursor-grabbing transition-colors ${
-                    isSelected
-                      ? "bg-indigo-500/50 border-indigo-300 text-white ring-1 ring-indigo-300/60"
-                      : "bg-indigo-500/25 border-indigo-400/60 text-indigo-100 hover:bg-indigo-500/35 hover:border-indigo-300/80"
-                  }`}
-                  style={{ left: `${left}px`, width: `${width}px` }}
-                  title={`${cue.text} — clique duas vezes para editar no painel`}
-                >
-                  <div
-                    onPointerDown={(e) => startCueDrag(e, cue, "cue-left")}
-                    className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-indigo-300/80"
-                  />
-                  <span className="truncate px-1">{cue.text}</span>
-                  <div
-                    onPointerDown={(e) => startCueDrag(e, cue, "cue-right")}
-                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-indigo-300/80"
-                  />
-                </div>
-              );
-            })}
+                const tlStart = sourceToTimelineTime(cue.start);
+                const tlEnd = sourceToTimelineTime(cue.end);
+                const left = tlStart * pxPerSec;
+                const width = Math.max(26, (tlEnd - tlStart) * pxPerSec);
+                const isSelected = selectedCueId === cue.id;
+                const isJointDragging =
+                  dragState?.kind === "cue-joint" && dragState.cueId === cue.id;
+                const seamLeft = nextCue
+                  ? sourceToTimelineTime((cue.end + nextCue.start) / 2) * pxPerSec
+                  : 0;
+
+                return (
+                  <div key={cue.id}>
+                    <div
+                      onPointerDown={(e) => startCueDrag(e, cue, "cue-move")}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setOpenCoverTrans(false);
+                        setOpenTransClipId(null);
+                        setOpenOutroMenu(false);
+                        setOpenOutroTrans(false);
+                        onSelectCue(cue.id);
+                        setEditingCueId(cue.id);
+                      }}
+                      className={`group absolute top-1.5 bottom-1.5 rounded-md border px-2 flex items-center text-[11px] font-medium overflow-hidden cursor-grab active:cursor-grabbing transition-colors ${
+                        isSelected
+                          ? "bg-indigo-500/50 border-indigo-300 text-white ring-1 ring-indigo-300/60"
+                          : "bg-indigo-500/25 border-indigo-400/60 text-indigo-100 hover:bg-indigo-500/35 hover:border-indigo-300/80"
+                      }`}
+                      style={{ left: `${left}px`, width: `${width}px` }}
+                      title={`${cue.text} — clique duas vezes para editar o texto aqui`}
+                    >
+                      {!touchesPrev && (
+                        <div
+                          onPointerDown={(e) => startCueDrag(e, cue, "cue-left")}
+                          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-indigo-300/80"
+                        />
+                      )}
+                      <span className="truncate px-1">{cue.text}</span>
+                      {!touchesNext && (
+                        <div
+                          onPointerDown={(e) => startCueDrag(e, cue, "cue-right")}
+                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-indigo-300/80"
+                        />
+                      )}
+                    </div>
+
+                    {/* Shared Rolling Junction Handle (moves both touching captions simultaneously) */}
+                    {touchesNext && nextCue && (
+                      <div
+                        onPointerDown={(e) => startCueJointDrag(e, cue, nextCue)}
+                        className="group/joint absolute top-0.5 bottom-0.5 w-3 -ml-1.5 z-20 cursor-col-resize flex items-center justify-center"
+                        style={{ left: `${seamLeft}px` }}
+                        title="Arrastar encontro das duas legendas ao mesmo tempo (cola na agulha)"
+                        aria-label="Arrastar encontro das duas legendas"
+                      >
+                        <div
+                          className={`w-[3px] h-6 rounded-full transition-all ${
+                            isJointDragging
+                              ? "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)] scale-y-110"
+                              : "bg-indigo-200/45 group-hover/joint:bg-amber-300 group-hover/joint:w-[4px] group-hover/joint:shadow-[0_0_6px_rgba(251,191,36,0.75)]"
+                          }`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              });
+            })()}
           </div>
 
           {/* Track 4: Áudio / Forma de Onda de Alta Precisão */}

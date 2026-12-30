@@ -19,7 +19,7 @@ import {
   createInitialProject,
   DEMO_SPEAKER_IMAGE,
 } from "./constants/presets";
-import { buildWordsForCue, clamp } from "./utils/time";
+import { buildWordsForCue, clamp, remapWordsToCueTiming } from "./utils/time";
 import { autoParseSubtitles, downloadBlob, downloadTextFile, exportJSONProject } from "./utils/formats";
 import { extractWaveformAndDuration, fileToCompactWavBase64 } from "./utils/audio";
 import { buildTimelineSegments, exportCoverPng, exportOutroPng } from "./utils/canvasRenderer";
@@ -1110,11 +1110,13 @@ export default function App() {
             if (c.id !== id) return c;
             const s = clamp(start, 0, Math.max(0, prev.media.duration - 0.3));
             const e = clamp(end, s + 0.3, prev.media.duration);
+            const safeS = Number(s.toFixed(2));
+            const safeE = Number(e.toFixed(2));
             return {
               ...c,
-              start: Number(s.toFixed(2)),
-              end: Number(e.toFixed(2)),
-              words: buildWordsForCue(c.text, s, e),
+              start: safeS,
+              end: safeE,
+              words: remapWordsToCueTiming(c.words, c.text, c.start, c.end, safeS, safeE),
             };
           })
           .sort((a, b) => a.start - b.start),
@@ -1122,6 +1124,118 @@ export default function App() {
       "grouped",
       `cue-time-${id}`
     );
+  };
+
+  const handleMoveCueJoint = (leftId: string, rightId: string, boundaryTime: number) => {
+    commitProject(
+      (prev) => {
+        const left = prev.cues.find((c) => c.id === leftId);
+        const right = prev.cues.find((c) => c.id === rightId);
+        if (!left || !right) return prev;
+        const safeBoundary = Number(
+          clamp(boundaryTime, left.start + 0.3, right.end - 0.3).toFixed(2)
+        );
+        return {
+          ...prev,
+          cues: prev.cues
+            .map((c) => {
+              if (c.id === leftId) {
+                return {
+                  ...c,
+                  end: safeBoundary,
+                  words: remapWordsToCueTiming(
+                    c.words,
+                    c.text,
+                    c.start,
+                    c.end,
+                    c.start,
+                    safeBoundary
+                  ),
+                };
+              }
+              if (c.id === rightId) {
+                return {
+                  ...c,
+                  start: safeBoundary,
+                  words: remapWordsToCueTiming(
+                    c.words,
+                    c.text,
+                    c.start,
+                    c.end,
+                    safeBoundary,
+                    c.end
+                  ),
+                };
+              }
+              return c;
+            })
+            .sort((a, b) => a.start - b.start),
+        };
+      },
+      "grouped",
+      `cue-joint-${leftId}-${rightId}`
+    );
+  };
+
+  const handleUpdateWordTiming = (
+    cueId: string,
+    wordIndex: number,
+    newStart: number,
+    newEnd?: number
+  ) => {
+    commitProject(
+      (prev) => ({
+        ...prev,
+        cues: prev.cues.map((c) => {
+          if (c.id !== cueId) return c;
+          const baseWords =
+            c.words && c.words.length > 0
+              ? c.words.map((w) => ({ ...w }))
+              : buildWordsForCue(c.text, c.start, c.end);
+          if (wordIndex < 0 || wordIndex >= baseWords.length) return c;
+
+          const minWordDur = 0.06;
+          const prevWord = wordIndex > 0 ? baseWords[wordIndex - 1] : null;
+          const nextWord = wordIndex < baseWords.length - 1 ? baseWords[wordIndex + 1] : null;
+
+          const minStart = prevWord ? prevWord.start + minWordDur : c.start;
+          const maxStart = baseWords[wordIndex].end - minWordDur;
+          const clampedStart = Number(
+            clamp(newStart, minStart, Math.max(minStart, maxStart)).toFixed(3)
+          );
+
+          baseWords[wordIndex].start = clampedStart;
+          if (prevWord) {
+            prevWord.end = clampedStart;
+          }
+
+          if (typeof newEnd === "number") {
+            const minEnd = clampedStart + minWordDur;
+            const maxEnd = nextWord ? nextWord.end - minWordDur : c.end;
+            const clampedEnd = Number(
+              clamp(newEnd, minEnd, Math.max(minEnd, maxEnd)).toFixed(3)
+            );
+            baseWords[wordIndex].end = clampedEnd;
+            if (nextWord) {
+              nextWord.start = clampedEnd;
+            }
+          }
+
+          return { ...c, words: baseWords };
+        }),
+      }),
+      "grouped",
+      `word-time-${cueId}-${wordIndex}`
+    );
+  };
+
+  const handleResetCueWords = (cueId: string) => {
+    commitProject((prev) => ({
+      ...prev,
+      cues: prev.cues.map((c) =>
+        c.id === cueId ? { ...c, words: buildWordsForCue(c.text, c.start, c.end) } : c
+      ),
+    }));
   };
 
   const handleAddCue = () => {
@@ -1555,6 +1669,8 @@ export default function App() {
           onSeekToSourceTime={handleSeekToSourceTime}
           onUpdateCueText={handleUpdateCueText}
           onUpdateCueTiming={handleUpdateCueTiming}
+          onUpdateWordTiming={handleUpdateWordTiming}
+          onResetCueWords={handleResetCueWords}
           onDeleteCue={handleDeleteCue}
           onClearAllCues={handleClearAllCues}
           onMergeCueWithNext={handleMergeCueWithNext}
@@ -1650,6 +1766,9 @@ export default function App() {
         onSplitCueAtPlayhead={handleSplitCueAtPlayhead}
         onClearAllCues={handleClearAllCues}
         onMoveOrResizeCue={handleUpdateCueTiming}
+        onMoveCueJoint={handleMoveCueJoint}
+        onUpdateCueText={handleUpdateCueText}
+        onDeleteCue={handleDeleteCue}
         onResizeCover={(dur) => handleUpdateCover({ duration: dur })}
         onUpdateCoverTransition={(transition: CoverTransition) =>
           handleUpdateCover({ transition })
